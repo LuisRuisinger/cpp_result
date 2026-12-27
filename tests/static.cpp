@@ -104,7 +104,6 @@ static_assert(!std::is_constructible_v<Result<derived &, int>, Ok<base &>>);
 // Accessor return types
 // -------------------------------------------------------------------------------------------------
 
-
 using value = Result<std::string, long>;
 using reference = Result<int &, long>;
 
@@ -133,6 +132,18 @@ static_assert(can_borrow<value &>::value && can_borrow<const value &>::value);
 static_assert(!can_borrow<value>::value && !can_borrow<const value>::value);
 static_assert(can_borrow_err<value &>::value && !can_borrow_err<value>::value);
 
+// unwrap() takes no message: a string must not convert to the call site it captures by default.
+template <typename R, typename = void>
+struct unwraps_with_message : std::false_type {};
+
+template <typename R>
+struct unwraps_with_message<R, std::void_t<decltype(std::declval<R>().unwrap("message"))>>
+    : std::true_type {};
+
+static_assert(!std::is_convertible_v<const char *, cpp::result::detail::caller>);
+static_assert(!unwraps_with_message<value &>::value && !unwraps_with_message<value>::value);
+static_assert(!unwraps_with_message<Result<void, long> &>::value);
+
 // Reference payloads yield the referent; the Result's constness is shallow.
 static_assert(std::is_same_v<decltype(std::as_const(lvalue<reference>()).unwrap_ref()), int &>);
 static_assert(std::is_same_v<decltype(rvalue<reference>().unwrap()), int &>);
@@ -153,7 +164,8 @@ static_assert(std::is_copy_assignable_v<const_value> && std::is_move_assignable_
 static_assert(std::is_trivially_copy_assignable_v<Result<const int, const int>>);
 static_assert(sizeof(Result<const bool, void>) == sizeof(bool));
 static_assert(sizeof(Result<const int *, void>) == sizeof(int *));
-static_assert(std::is_same_v<decltype(lvalue<Result<const int &, int>>().unwrap_ref()), const int &>);
+static_assert(
+    std::is_same_v<decltype(lvalue<Result<const int &, int>>().unwrap_ref()), const int &>);
 
 // -------------------------------------------------------------------------------------------------
 // Conversions: explicit constructors need direct-initialization, as with std::expected
@@ -191,21 +203,36 @@ static_assert(std::is_constructible_v<Result<std::string_view, int>, Ok<const ch
 
 struct throwing_copy {
     throwing_copy() = default;
-    throwing_copy(const throwing_copy &) noexcept(false) {}
-    throwing_copy(throwing_copy &&) noexcept(false) {}
-    throwing_copy &operator=(const throwing_copy &) noexcept(false) { return *this; }
-    throwing_copy &operator=(throwing_copy &&) noexcept(false) { return *this; }
+    throwing_copy(const throwing_copy &) noexcept(false)
+    {
+    }
+    throwing_copy(throwing_copy &&) noexcept(false)
+    {
+    }
+    throwing_copy &operator=(const throwing_copy &) noexcept(false)
+    {
+        return *this;
+    }
+    throwing_copy &operator=(throwing_copy &&) noexcept(false)
+    {
+        return *this;
+    }
 };
 
 struct pinned {
-    explicit pinned(int) {}
+    explicit pinned(int)
+    {
+    }
     pinned(const pinned &) = delete;
     pinned &operator=(const pinned &) = delete;
 };
 
 struct frozen {
     int value;
-    explicit frozen(int v) : value(v) {}
+    explicit frozen(int v)
+        : value(v)
+    {
+    }
     frozen(const frozen &) = default;
     frozen &operator=(const frozen &) = delete;
 };
@@ -213,7 +240,10 @@ struct frozen {
 struct throwing_move_assign {
     throwing_move_assign() = default;
     throwing_move_assign(throwing_move_assign &&) noexcept = default;
-    throwing_move_assign &operator=(throwing_move_assign &&) noexcept(false) { return *this; }
+    throwing_move_assign &operator=(throwing_move_assign &&) noexcept(false)
+    {
+        return *this;
+    }
 };
 
 // Switching branches destroys one payload before building the other: with neither payload nothrow

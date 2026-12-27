@@ -10,12 +10,20 @@ it to `master` tags and publishes the release.
 
 ## [Unreleased]
 
-- `CPP_RESULT_TRY(expr)`: unwraps a Result or returns its error from the enclosing function, like
-  Rust's `?`. Reference payloads come back as `try_reference<T>`, which converts to `T&`. A GNU
-  statement expression, GCC and Clang only.
+- Breaking: `CPP_RESULT_ERROR` is always called as
+  `CPP_RESULT_ERROR(file, line, function, message)`, so a custom handler needs a single
+  four-parameter definition. The one- and three-argument forms are gone.
+- Failed `unwrap` and `expect` calls now report the line of the call.
+- Fixed: `unwrap("message")` compiled and reported the message as the file name. It is rejected now;
+  use `expect("message")`.
+- Fixed: a custom `CPP_RESULT_ERROR` that expands to several statements ran all but the first even
+  when the check succeeded.
+- `CPP_RESULT_TRY(declaration, expr)` and `CPP_RESULT_TRY(expr)`: unwrap a Result or return its error
+  from the enclosing function, like Rust's `?`. Standard C++, so it works with every compiler.
 - Niche storage: `Result<T, void>` and `Result<void, E>` are pointer-sized for types with a
   discoverable niche, and `Result<T&, E&>` packs the branch flag into the stored pointer.
-- Freestanding support, detected automatically.
+- Freestanding support with GCC and Clang, detected automatically. MSVC kernel mode is rejected with
+  an `#error`.
 - Corrected value categories and lifetimes when forwarding through accessors and combinators.
 - CMake package: installable `cpp::result` target with a `find_package` config.
 - Fixed: `map`, `map_err`, `map_or` and `map_or_else` returned a dangling reference when the

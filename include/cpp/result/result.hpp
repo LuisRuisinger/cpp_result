@@ -24,6 +24,19 @@
 #    define CPP_RESULT_HOSTED 0
 #endif
 
+/**
+ * MSVC has no freestanding mode, and its kernel mode (/kernel) still counts as hosted although
+ * <iostream> is unusable there. Both are rejected. clang-cl also defines _MSC_VER, but supports
+ * -ffreestanding.
+ */
+#if defined(_MSC_VER) && !defined(__clang__)
+#    if !CPP_RESULT_HOSTED
+#        error "cpp_result: freestanding builds are not supported with MSVC. Use GCC or Clang."
+#    elif defined(_KERNEL_MODE)
+#        error "cpp_result: MSVC kernel mode (/kernel) is not supported."
+#    endif
+#endif
+
 #if CPP_RESULT_HOSTED
 #    include <cassert>
 #    include <functional>
@@ -173,10 +186,35 @@
 /**
  * @brief Reports an unrecoverable error, such as unwrapping the wrong branch. Does not return.
  *
- * Called as CPP_RESULT_ERROR(message) or CPP_RESULT_ERROR(file, function, message). Define it
- * before including the header to route errors into your own handler. By default a hosted build
- * prints the arguments to std::cerr and calls std::terminate(), and a freestanding build calls
- * __builtin_trap().
+ * Always called as CPP_RESULT_ERROR(file, line, function, message). By default a hosted build
+ * prints "file:line: function: message" to std::cerr and calls std::terminate(), and a freestanding
+ * build calls __builtin_trap().
+ *
+ * file, line and function are the call site for the checked accessors of Result, and the library's
+ * own location for internal checks. message is a string literal, or whatever was passed to
+ * expect().
+ *
+ * Define it before including the header to use your own handler. The handler
+ *
+ * - must not return: the accessor would go on to read a payload that does not exist, which is
+ *   undefined behavior. Terminate, throw, longjmp, reset or loop forever instead. The library does
+ *   not check this;
+ * - should mark a function it calls to do so [[noreturn]]. Not required, but the compiler can then
+ *   warn, where that function is defined, if it may return after all;
+ * - should cast arguments it does not use to void, or the accessors can end up with unused
+ *   parameters, which -Wextra reports;
+ * - may expand to several statements;
+ * - may throw, except that storing a reserved niche value is reported from a noexcept function,
+ *   where a throw ends in std::terminate();
+ * - must be the same in every translation unit, or the program violates the one-definition rule.
+ *
+ *     // OK
+ *     #define CPP_RESULT_ERROR(file, line, function, message) \
+ *         my_log(file, line, message);                        \
+ *         std::abort()
+ *
+ *     // Undefined behavior: returns
+ *     #define CPP_RESULT_ERROR(file, line, function, message) my_log(file, line, message)
  */
 #ifndef CPP_RESULT_ERROR
 /**
@@ -186,69 +224,50 @@
 #    define CPP_RESULT_DETAIL_DEFINED_RESULT_ERROR
 
 #    if CPP_RESULT_HOSTED
-/**
- * @brief Default handler for CPP_RESULT_ERROR(message).
- *
- * @param _message What went wrong.
- */
-#        define CPP_RESULT_DETAIL_ERROR_1(_message) \
-            CPP_RESULT_DETAIL_ERROR_3(__FILE__, __LINE__, _message)
-
-/**
- * @brief Default handler for CPP_RESULT_ERROR(file, function, message).
- *
- * @param _file Source file of the failing call.
- * @param _line Function or line of the failing call.
- * @param _message What went wrong.
- */
-#        define CPP_RESULT_DETAIL_ERROR_3(_file, _line, _msg)                         \
-            do {                                                                      \
-                std::cerr << (_file) << " " << (_line) << " " << (_msg) << std::endl; \
-                std::terminate();                                                     \
+#        define CPP_RESULT_ERROR(file_, line_, function_, msg_)                                 \
+            do {                                                                                \
+                std::cerr << (file_) << ":" << (line_) << ": " << (function_) << ": " << (msg_) \
+                          << std::endl;                                                         \
+                std::terminate();                                                               \
             } while (0)
 #    else
-/**
- * @brief Default handler for CPP_RESULT_ERROR(message).
- *
- * @param _message What went wrong.
- */
-#        define CPP_RESULT_DETAIL_ERROR_1(_message) \
-            do {                                    \
-                (void) (_message);                  \
-                __builtin_trap();                   \
-            } while (0)
-
-/**
- * @brief Default handler for CPP_RESULT_ERROR(file, function, message).
- *
- * @param _file Source file of the failing call.
- * @param _line Function or line of the failing call.
- * @param _message What went wrong.
- */
-#        define CPP_RESULT_DETAIL_ERROR_3(_file, _line, _message) \
-            do {                                                  \
-                (void) (_file);                                   \
-                (void) (_line);                                   \
-                (void) (_message);                                \
-                __builtin_trap();                                 \
+#        define CPP_RESULT_ERROR(file_, line_, function_, msg_) \
+            do {                                                \
+                (void) (file_);                                 \
+                (void) (line_);                                 \
+                (void) (function_);                             \
+                (void) (msg_);                                  \
+                __builtin_trap();                               \
             } while (0)
 #    endif
+#endif
 
 /**
- * @brief Select the handler by argument count. CPP_RESULT_DETAIL_EXPAND makes MSVC's traditional
- *        preprocessor expand __VA_ARGS__ before CPP_RESULT_DETAIL_PICK sees it.
+ * @brief Raises CPP_RESULT_ERROR with the call site captured in a detail::caller. For the checked
+ *        accessors of Result.
+ *
+ * The library raises errors only through this macro and CPP_RESULT_DETAIL_ERROR_HERE. Both put the
+ * handler in a block of its own, so an unbraced if around them covers all of a handler that expands
+ * to several statements. Neither adds anything after it: the handler alone decides what happens.
+ *
+ * @param loc_ The detail::caller.
+ * @param msg_ What went wrong.
  */
-#    define CPP_RESULT_DETAIL_EXPAND(_x)                   _x
-#    define CPP_RESULT_DETAIL_PICK(_1, _2, _3, _name, ...) _name
+#define CPP_RESULT_DETAIL_ERROR_AT(loc_, msg_)                             \
+    do {                                                                   \
+        CPP_RESULT_ERROR((loc_).file, (loc_).line, (loc_).function, msg_); \
+    } while (0)
 
-#    define CPP_RESULT_ERROR(...)                        \
-        CPP_RESULT_DETAIL_EXPAND(CPP_RESULT_DETAIL_PICK( \
-            __VA_ARGS__,                                 \
-            CPP_RESULT_DETAIL_ERROR_3,                   \
-            CPP_RESULT_DETAIL_ERROR_BAD_ARG_COUNT_2,     \
-            CPP_RESULT_DETAIL_ERROR_1,                   \
-            unused)(__VA_ARGS__))
-#endif
+/**
+ * @brief Raises CPP_RESULT_ERROR with the location this macro is used at. For the library's own
+ *        checks.
+ *
+ * @param msg_ What went wrong.
+ */
+#define CPP_RESULT_DETAIL_ERROR_HERE(msg_)                    \
+    do {                                                      \
+        CPP_RESULT_ERROR(__FILE__, __LINE__, __func__, msg_); \
+    } while (0)
 
 /**
  * @brief Checks an internal invariant.
@@ -268,10 +287,10 @@
 #    elif defined(NDEBUG)
 #        define CPP_RESULT_ASSERT(_condition) ((void) 0)
 #    else
-#        define CPP_RESULT_ASSERT(_condition)             \
-            do {                                          \
-                if (!(_condition))                        \
-                    CPP_RESULT_ERROR("assertion failed"); \
+#        define CPP_RESULT_ASSERT(_condition)                         \
+            do {                                                      \
+                if (!(_condition))                                    \
+                    CPP_RESULT_DETAIL_ERROR_HERE("assertion failed"); \
             } while (0)
 #    endif
 #endif
@@ -669,7 +688,7 @@ inline constexpr bool native_little_endian = false;
 #if CPP_RESULT_HAS_EXCEPTIONS
     throw std::logic_error(err_str);
 #else
-    CPP_RESULT_ERROR(err_str);
+    CPP_RESULT_DETAIL_ERROR_HERE(err_str);
 #endif
 }
 
@@ -682,7 +701,8 @@ inline constexpr bool native_little_endian = false;
  */
 [[noreturn]] inline void bad_sentinel_value_access()
 {
-    CPP_RESULT_ERROR("Result cannot store a value equal to the reserved niche representation");
+    CPP_RESULT_DETAIL_ERROR_HERE(
+        "Result cannot store a value equal to the reserved niche representation");
 }
 
 /**
@@ -1089,8 +1109,8 @@ template <typename T>
 using owned_t = storage_payload_t<T>;
 
 /**
- * @brief A payload as a borrowing accessor lends it: const again when the declared payload type is a
- *        const object type, since the storage holds it unqualified.
+ * @brief A payload as a borrowing accessor lends it: const again when the declared payload type is
+ * a const object type, since the storage holds it unqualified.
  *
  * @tparam Declared Declared payload type, T or E of the Result.
  * @param payload Reference into the storage, or the referent of a reference payload.
@@ -1175,9 +1195,8 @@ struct resolve_plan_impl<To, From, true> {
      *        built from the payload and may be moved once more on its way into the storage.
      */
     static constexpr bool nothrow =
-        binds_reference ||
-        (std::is_nothrow_constructible_v<std::remove_cv_t<To>, source_expr> &&
-         std::is_nothrow_move_constructible_v<std::remove_cv_t<To>>);
+        binds_reference || (std::is_nothrow_constructible_v<std::remove_cv_t<To>, source_expr> &&
+                            std::is_nothrow_move_constructible_v<std::remove_cv_t<To>>);
 
     /**
      * @brief Converts a payload.
@@ -1216,8 +1235,9 @@ struct view_would_dangle : std::false_type {};
 template <typename To, typename From>
 struct view_would_dangle<
     To, From,
-    std::enable_if_t<!std::is_reference_v<To> && !std::is_reference_v<From> &&
-                     std::is_constructible_v<To, From &&>>>
+    std::enable_if_t<
+        !std::is_reference_v<To> && !std::is_reference_v<From> &&
+        std::is_constructible_v<To, From &&>>>
     : std::bool_constant<
           std::ranges::borrowed_range<To> && std::ranges::range<From> &&
           !std::ranges::borrowed_range<From>> {};
@@ -2928,7 +2948,7 @@ protected:
     template <typename Other>
     constexpr void move_assign_from(Other &&other) noexcept(
         std::is_nothrow_move_constructible_v<T> &&
-        (!std::is_move_assignable_v<T> || std::is_nothrow_move_assignable_v<T>))
+        (!std::is_move_assignable_v<T> || std::is_nothrow_move_assignable_v<T>) )
     {
         if (static_cast<const void *>(this) !=
             static_cast<const void *>(compat::addressof(other))) {
@@ -3238,8 +3258,7 @@ public:
     /**
      * @brief Replaces the content with a T constructed from args.
      *
-     * A niche storage rejects a value equal to the reserved representation through
-     * reject_sentinel_value(), unless the policy is sound.
+     * The flag is separate from the value, so every value of T can be stored.
      *
      * @param args Arguments for T's constructor.
      * @return Reference to the new value.
@@ -4025,7 +4044,8 @@ protected:
     }
 
     /**
-     * @brief Replaces the live payload of the current branch, for a wrapper that cannot be assigned.
+     * @brief Replaces the live payload of the current branch, for a wrapper that cannot be
+     * assigned.
      *
      * Only done when a throw cannot leave the branch without a payload: the construction is
      * nothrow, or the new payload is staged first and moved in with a nothrow move. Assignment is
@@ -4189,7 +4209,7 @@ protected:
         (!std::is_move_assignable_v<wrapper::Ok<T>> ||
          std::is_nothrow_move_assignable_v<wrapper::Ok<T>>) &&
         (!std::is_move_assignable_v<wrapper::Err<E>> ||
-         std::is_nothrow_move_assignable_v<wrapper::Err<E>>))
+         std::is_nothrow_move_assignable_v<wrapper::Err<E>>) )
     {
         general_result_storage_core &rhs = other;
 
@@ -5345,25 +5365,30 @@ public:
 /**
  * @brief Call site of a checked accessor, reported when the access fails.
  *
- * The defaults capture the caller's file and function through __builtin_FILE() and
- * __builtin_FUNCTION().
+ * current() captures the caller's file, line and function through __builtin_FILE(),
+ * __builtin_LINE() and __builtin_FUNCTION(), like std::source_location::current().
  */
 struct caller {
     const char *file;      // source file of the call
+    int         line;      // line of the call
     const char *function;  // function the call is in
 
     /**
-     * @brief Captures the call site.
+     * @brief Captures the call site. Use it as a default argument, without arguments of its own.
+     *
+     * A named function rather than a constructor, so that a string does not convert to a caller:
+     * unwrap("message"), written for expect("message"), is rejected.
      *
      * @param file_name Source file, the caller's by default.
+     * @param line_number Line, the caller's by default.
      * @param function_name Function, the caller's by default.
+     * @return The call site.
      */
-    constexpr caller(
-        const char *file_name = __builtin_FILE(),
+    [[nodiscard]] static constexpr caller current(
+        const char *file_name = __builtin_FILE(), int line_number = __builtin_LINE(),
         const char *function_name = __builtin_FUNCTION()) noexcept
-        : file(file_name),
-          function(function_name)
     {
+        return {file_name, line_number, function_name};
     }
 };
 
@@ -5394,9 +5419,11 @@ class [[nodiscard]] Result
     static_assert(!std::is_rvalue_reference_v<T>, "Result<T&&, E> is not supported.");
     static_assert(!std::is_rvalue_reference_v<E>, "Result<T, E&&> is not supported.");
     static_assert(
-        std::is_reference_v<T> || !std::is_volatile_v<T>, "Result<volatile T, E> is not supported.");
+        std::is_reference_v<T> || !std::is_volatile_v<T>,
+        "Result<volatile T, E> is not supported.");
     static_assert(
-        std::is_reference_v<E> || !std::is_volatile_v<E>, "Result<T, volatile E> is not supported.");
+        std::is_reference_v<E> || !std::is_volatile_v<E>,
+        "Result<T, volatile E> is not supported.");
 
     using storage =
         detail::result_storage<detail::storage_payload_t<T>, detail::storage_payload_t<E>>;
@@ -5451,8 +5478,7 @@ public:
     template <
         typename U,
         std::enable_if_t<
-            detail::resolve_plan<T, U>::converts_implicitly &&
-                !detail::view_would_dangle_v<T, U>,
+            detail::resolve_plan<T, U>::converts_implicitly && !detail::view_would_dangle_v<T, U>,
             int> = 0>
     constexpr Result(wrapper::Ok<U> &&ok) noexcept(detail::resolve_plan<T, U>::nothrow)
         : storage(compat::move(ok))
@@ -5466,8 +5492,7 @@ public:
     template <
         typename U,
         std::enable_if_t<
-            detail::resolve_plan<T, U>::legal &&
-                !detail::resolve_plan<T, U>::converts_implicitly &&
+            detail::resolve_plan<T, U>::legal && !detail::resolve_plan<T, U>::converts_implicitly &&
                 !detail::view_would_dangle_v<T, U>,
             bool> = true>
     constexpr explicit Result(wrapper::Ok<U> &&ok) noexcept(detail::resolve_plan<T, U>::nothrow)
@@ -5479,9 +5504,7 @@ public:
      * @brief Rejected: the payload is a view (string_view, span, a borrowed range) and the wrapper
      *        owns what it would view, which dies at the end of the full-expression.
      */
-    template <
-        typename U,
-        std::enable_if_t<detail::view_would_dangle_v<T, U>, long> = 0>
+    template <typename U, std::enable_if_t<detail::view_would_dangle_v<T, U>, long> = 0>
     Result(wrapper::Ok<U> &&ok) = delete;
 
     /**
@@ -5497,8 +5520,7 @@ public:
     template <
         typename G,
         std::enable_if_t<
-            detail::resolve_plan<E, G>::converts_implicitly &&
-                !detail::view_would_dangle_v<E, G>,
+            detail::resolve_plan<E, G>::converts_implicitly && !detail::view_would_dangle_v<E, G>,
             int> = 0>
     constexpr Result(wrapper::Err<G> &&err) noexcept(detail::resolve_plan<E, G>::nothrow)
         : storage(compat::move(err))
@@ -5512,8 +5534,7 @@ public:
     template <
         typename G,
         std::enable_if_t<
-            detail::resolve_plan<E, G>::legal &&
-                !detail::resolve_plan<E, G>::converts_implicitly &&
+            detail::resolve_plan<E, G>::legal && !detail::resolve_plan<E, G>::converts_implicitly &&
                 !detail::view_would_dangle_v<E, G>,
             bool> = true>
     constexpr explicit Result(wrapper::Err<G> &&err) noexcept(detail::resolve_plan<E, G>::nothrow)
@@ -5525,9 +5546,7 @@ public:
      * @brief Rejected: the payload is a view (string_view, span, a borrowed range) and the wrapper
      *        owns what it would view, which dies at the end of the full-expression.
      */
-    template <
-        typename G,
-        std::enable_if_t<detail::view_would_dangle_v<E, G>, long> = 0>
+    template <typename G, std::enable_if_t<detail::view_would_dangle_v<E, G>, long> = 0>
     Result(wrapper::Err<G> &&err) = delete;
 
     /**
@@ -5577,13 +5596,10 @@ public:
      * @pre is_ok(), otherwise CPP_RESULT_ERROR is raised.
      */
     template <typename U = T, std::enable_if_t<!std::is_void_v<U>, int> = 0>
-    constexpr decltype(auto) unwrap_ref(detail::caller _loc = {}) &
+    constexpr decltype(auto) unwrap_ref(detail::caller _loc = detail::caller::current()) &
     {
         if (!is_ok())
-            CPP_RESULT_ERROR(
-                _loc.file,
-                _loc.function,
-                "Tried to unwrap_ref a Result containing an error");
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, "Tried to unwrap_ref a Result containing an error");
 
         return detail::lend<T>(storage_ref().ok_ref());
     }
@@ -5597,13 +5613,10 @@ public:
      * @pre is_ok(), otherwise CPP_RESULT_ERROR is raised.
      */
     template <typename U = T, std::enable_if_t<!std::is_void_v<U>, int> = 0>
-    constexpr decltype(auto) unwrap_ref(detail::caller _loc = {}) const &
+    constexpr decltype(auto) unwrap_ref(detail::caller _loc = detail::caller::current()) const &
     {
         if (!is_ok())
-            CPP_RESULT_ERROR(
-                _loc.file,
-                _loc.function,
-                "Tried to unwrap_ref a Result containing an error");
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, "Tried to unwrap_ref a Result containing an error");
 
         return detail::lend<T>(storage_ref().ok_ref());
     }
@@ -5613,26 +5626,26 @@ public:
      *        Consume the temporary with unwrap() instead, which returns by value.
      */
     template <typename U = T, std::enable_if_t<!std::is_void_v<U>, int> = 0>
-    void unwrap_ref(detail::caller = {}) && = delete;
+    void unwrap_ref(detail::caller = detail::caller::current()) && = delete;
 
     /**
      * @brief Not callable on a const temporary, for the same reason.
      */
     template <typename U = T, std::enable_if_t<!std::is_void_v<U>, int> = 0>
-    void unwrap_ref(detail::caller = {}) const && = delete;
+    void unwrap_ref(detail::caller = detail::caller::current()) const && = delete;
 
     /**
      * @brief Not callable on a temporary: the reference would dangle as soon as it is bound.
      *        Consume the temporary with unwrap_err() instead, which returns by value.
      */
     template <typename G = E, std::enable_if_t<!std::is_void_v<G>, int> = 0>
-    void unwrap_err_ref(detail::caller = {}) && = delete;
+    void unwrap_err_ref(detail::caller = detail::caller::current()) && = delete;
 
     /**
      * @brief Not callable on a const temporary, for the same reason.
      */
     template <typename G = E, std::enable_if_t<!std::is_void_v<G>, int> = 0>
-    void unwrap_err_ref(detail::caller = {}) const && = delete;
+    void unwrap_err_ref(detail::caller = detail::caller::current()) const && = delete;
 
     /**
      * @brief Borrows the Err payload.
@@ -5642,10 +5655,10 @@ public:
      * @pre is_err(), otherwise CPP_RESULT_ERROR is raised.
      */
     template <typename G = E, std::enable_if_t<!std::is_void_v<G>, int> = 0>
-    constexpr decltype(auto) unwrap_err_ref(detail::caller _loc = {}) &
+    constexpr decltype(auto) unwrap_err_ref(detail::caller _loc = detail::caller::current()) &
     {
         if (!is_err())
-            CPP_RESULT_ERROR(_loc.file, _loc.function, "Tried to unwrap_err_ref an Ok Result");
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, "Tried to unwrap_err_ref an Ok Result");
 
         return detail::lend<E>(storage_ref().err_ref());
     }
@@ -5658,10 +5671,10 @@ public:
      * @pre is_err(), otherwise CPP_RESULT_ERROR is raised.
      */
     template <typename G = E, std::enable_if_t<!std::is_void_v<G>, int> = 0>
-    constexpr decltype(auto) unwrap_err_ref(detail::caller _loc = {}) const &
+    constexpr decltype(auto) unwrap_err_ref(detail::caller _loc = detail::caller::current()) const &
     {
         if (!is_err())
-            CPP_RESULT_ERROR(_loc.file, _loc.function, "Tried to unwrap_err_ref an Ok Result");
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, "Tried to unwrap_err_ref an Ok Result");
 
         return detail::lend<E>(storage_ref().err_ref());
     }
@@ -5677,13 +5690,10 @@ public:
      * @pre is_ok(), otherwise CPP_RESULT_ERROR is raised.
      */
     template <typename U = T, std::enable_if_t<std::is_void_v<U>, int> = 0>
-    constexpr void unwrap(detail::caller _loc = {}) const &
+    constexpr void unwrap(detail::caller _loc = detail::caller::current()) const &
     {
         if (!is_ok())
-            CPP_RESULT_ERROR(
-                _loc.file,
-                _loc.function,
-                "Tried to unwrap a Result containing an error");
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, "Tried to unwrap a Result containing an error");
     }
 
     /**
@@ -5693,7 +5703,8 @@ public:
      * @pre is_ok(). Not checked.
      */
     template <typename U = T, std::enable_if_t<std::is_void_v<U>, int> = 0>
-    constexpr void unwrap_unchecked([[maybe_unused]] detail::caller _loc = {}) const & noexcept
+    constexpr void unwrap_unchecked(
+        [[maybe_unused]] detail::caller _loc = detail::caller::current()) const & noexcept
     {
     }
 
@@ -5704,10 +5715,10 @@ public:
      * @pre is_err(), otherwise CPP_RESULT_ERROR is raised.
      */
     template <typename G = E, std::enable_if_t<std::is_void_v<G>, int> = 0>
-    constexpr void unwrap_err(detail::caller _loc = {}) const &
+    constexpr void unwrap_err(detail::caller _loc = detail::caller::current()) const &
     {
         if (!is_err())
-            CPP_RESULT_ERROR(_loc.file, _loc.function, "Tried to unwrap_err an Ok Result");
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, "Tried to unwrap_err an Ok Result");
     }
 
     /**
@@ -5717,7 +5728,8 @@ public:
      * @pre is_err(). Not checked.
      */
     template <typename G = E, std::enable_if_t<std::is_void_v<G>, int> = 0>
-    constexpr void unwrap_err_unchecked([[maybe_unused]] detail::caller _loc = {}) const & noexcept
+    constexpr void unwrap_err_unchecked(
+        [[maybe_unused]] detail::caller _loc = detail::caller::current()) const & noexcept
     {
     }
 
@@ -5729,13 +5741,10 @@ public:
      * @pre is_ok(), otherwise CPP_RESULT_ERROR is raised.
      */
     template <typename U = T, std::enable_if_t<!std::is_void_v<U>, int> = 0>
-    constexpr decltype(auto) unwrap(detail::caller _loc = {}) &
+    constexpr decltype(auto) unwrap(detail::caller _loc = detail::caller::current()) &
     {
         if (!is_ok())
-            CPP_RESULT_ERROR(
-                _loc.file,
-                _loc.function,
-                "Tried to unwrap a Result containing an error");
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, "Tried to unwrap a Result containing an error");
 
         return detail::lend<T>(storage_ref().ok_ref());
     }
@@ -5748,13 +5757,10 @@ public:
      * @pre is_ok(), otherwise CPP_RESULT_ERROR is raised.
      */
     template <typename U = T, std::enable_if_t<!std::is_void_v<U>, int> = 0>
-    constexpr decltype(auto) unwrap(detail::caller _loc = {}) const &
+    constexpr decltype(auto) unwrap(detail::caller _loc = detail::caller::current()) const &
     {
         if (!is_ok())
-            CPP_RESULT_ERROR(
-                _loc.file,
-                _loc.function,
-                "Tried to unwrap a Result containing an error");
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, "Tried to unwrap a Result containing an error");
 
         return detail::lend<T>(storage_ref().ok_ref());
     }
@@ -5767,13 +5773,10 @@ public:
      *         void T.
      * @pre is_ok(), otherwise CPP_RESULT_ERROR is raised.
      */
-    constexpr detail::owned_t<T> unwrap(detail::caller _loc = {}) &&
+    constexpr detail::owned_t<T> unwrap(detail::caller _loc = detail::caller::current()) &&
     {
         if (!is_ok())
-            CPP_RESULT_ERROR(
-                _loc.file,
-                _loc.function,
-                "Tried to unwrap a Result containing an error");
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, "Tried to unwrap a Result containing an error");
 
         if constexpr (!std::is_void_v<T>)
             return compat::move(*this).storage_ref().take_ok();
@@ -5787,7 +5790,8 @@ public:
      * @pre is_ok(). Not checked: reading an Err this way is undefined behaviour.
      */
     template <typename U = T, std::enable_if_t<!std::is_void_v<U>, int> = 0>
-    constexpr decltype(auto) unwrap_unchecked([[maybe_unused]] detail::caller _loc = {}) & noexcept
+    constexpr decltype(auto) unwrap_unchecked(
+        [[maybe_unused]] detail::caller _loc = detail::caller::current()) & noexcept
     {
         return detail::lend<T>(storage_ref().ok_ref());
     }
@@ -5801,7 +5805,7 @@ public:
      */
     template <typename U = T, std::enable_if_t<!std::is_void_v<U>, int> = 0>
     constexpr decltype(auto) unwrap_unchecked(
-        [[maybe_unused]] detail::caller _loc = {}) const & noexcept
+        [[maybe_unused]] detail::caller _loc = detail::caller::current()) const & noexcept
     {
         return detail::lend<T>(storage_ref().ok_ref());
     }
@@ -5813,7 +5817,8 @@ public:
      * @return The payload by value, moved out once; the referent if T is a reference.
      * @pre is_ok(). Not checked: reading an Err this way is undefined behaviour.
      */
-    constexpr detail::owned_t<T> unwrap_unchecked([[maybe_unused]] detail::caller _loc = {}) &&
+    constexpr detail::owned_t<T> unwrap_unchecked(
+        [[maybe_unused]] detail::caller _loc = detail::caller::current()) &&
     {
         if constexpr (!std::is_void_v<T>)
             return compat::move(*this).storage_ref().take_ok();
@@ -5827,10 +5832,10 @@ public:
      * @pre is_err(), otherwise CPP_RESULT_ERROR is raised.
      */
     template <typename G = E, std::enable_if_t<!std::is_void_v<G>, int> = 0>
-    constexpr decltype(auto) unwrap_err(detail::caller _loc = {}) &
+    constexpr decltype(auto) unwrap_err(detail::caller _loc = detail::caller::current()) &
     {
         if (!is_err())
-            CPP_RESULT_ERROR(_loc.file, _loc.function, "Tried to unwrap_err an Ok Result");
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, "Tried to unwrap_err an Ok Result");
 
         return detail::lend<E>(storage_ref().err_ref());
     }
@@ -5843,10 +5848,10 @@ public:
      * @pre is_err(), otherwise CPP_RESULT_ERROR is raised.
      */
     template <typename G = E, std::enable_if_t<!std::is_void_v<G>, int> = 0>
-    constexpr decltype(auto) unwrap_err(detail::caller _loc = {}) const &
+    constexpr decltype(auto) unwrap_err(detail::caller _loc = detail::caller::current()) const &
     {
         if (!is_err())
-            CPP_RESULT_ERROR(_loc.file, _loc.function, "Tried to unwrap_err an Ok Result");
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, "Tried to unwrap_err an Ok Result");
 
         return detail::lend<E>(storage_ref().err_ref());
     }
@@ -5859,10 +5864,10 @@ public:
      *         void E.
      * @pre is_err(), otherwise CPP_RESULT_ERROR is raised.
      */
-    constexpr detail::owned_t<E> unwrap_err(detail::caller _loc = {}) &&
+    constexpr detail::owned_t<E> unwrap_err(detail::caller _loc = detail::caller::current()) &&
     {
         if (!is_err())
-            CPP_RESULT_ERROR(_loc.file, _loc.function, "Tried to unwrap_err an Ok Result");
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, "Tried to unwrap_err an Ok Result");
 
         if constexpr (!std::is_void_v<E>)
             return compat::move(*this).storage_ref().take_err();
@@ -5877,7 +5882,7 @@ public:
      */
     template <typename G = E, std::enable_if_t<!std::is_void_v<G>, int> = 0>
     constexpr decltype(auto) unwrap_err_unchecked(
-        [[maybe_unused]] detail::caller _loc = {}) & noexcept
+        [[maybe_unused]] detail::caller _loc = detail::caller::current()) & noexcept
     {
         return detail::lend<E>(storage_ref().err_ref());
     }
@@ -5891,7 +5896,7 @@ public:
      */
     template <typename G = E, std::enable_if_t<!std::is_void_v<G>, int> = 0>
     constexpr decltype(auto) unwrap_err_unchecked(
-        [[maybe_unused]] detail::caller _loc = {}) const & noexcept
+        [[maybe_unused]] detail::caller _loc = detail::caller::current()) const & noexcept
     {
         return detail::lend<E>(storage_ref().err_ref());
     }
@@ -5903,7 +5908,8 @@ public:
      * @return The error by value, moved out once; the referent if E is a reference.
      * @pre is_err(). Not checked: reading an Ok this way is undefined behaviour.
      */
-    constexpr detail::owned_t<E> unwrap_err_unchecked([[maybe_unused]] detail::caller _loc = {}) &&
+    constexpr detail::owned_t<E> unwrap_err_unchecked(
+        [[maybe_unused]] detail::caller _loc = detail::caller::current()) &&
     {
         if constexpr (!std::is_void_v<E>)
             return compat::move(*this).storage_ref().take_err();
@@ -5917,8 +5923,7 @@ public:
      * @return A copy of the payload, or the converted fallback.
      */
     template <
-        typename U,
-        std::enable_if_t<!std::is_void_v<T> && std::is_convertible_v<U &&, T>, int> = 0>
+        typename U, std::enable_if_t<!std::is_void_v<T> && std::is_convertible_v<U &&, T>, int> = 0>
     constexpr detail::owned_t<T> unwrap_or(U &&fallback) const &
     {
         return is_err() ? static_cast<T>(compat::forward<U>(fallback))
@@ -5933,13 +5938,12 @@ public:
      * @return The payload, moved out once, or the converted fallback.
      */
     template <
-        typename U,
-        std::enable_if_t<!std::is_void_v<T> && std::is_convertible_v<U &&, T>, int> = 0>
+        typename U, std::enable_if_t<!std::is_void_v<T> && std::is_convertible_v<U &&, T>, int> = 0>
     constexpr detail::owned_t<T> unwrap_or(U &&fallback) &&
     {
-        return is_err()
-                   ? static_cast<T>(compat::forward<U>(fallback))
-                   : detail::resolve_expression<detail::owned_t<T>>(compat::move(*this).storage_ref().take_ok());
+        return is_err() ? static_cast<T>(compat::forward<U>(fallback))
+                        : detail::resolve_expression<detail::owned_t<T>>(
+                              compat::move(*this).storage_ref().take_ok());
     }
 
     /**
@@ -6089,10 +6093,11 @@ public:
      * @pre is_ok(), otherwise CPP_RESULT_ERROR is raised with message.
      */
     template <typename Message, typename U = T, std::enable_if_t<std::is_void_v<U>, int> = 0>
-    constexpr void expect(const Message &message, detail::caller _loc = {}) const &
+    constexpr void expect(
+        const Message &message, detail::caller _loc = detail::caller::current()) const &
     {
         if (!is_ok())
-            CPP_RESULT_ERROR(_loc.file, _loc.function, message);
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, message);
     }
 
     /**
@@ -6105,10 +6110,11 @@ public:
      * @pre is_ok(), otherwise CPP_RESULT_ERROR is raised with message.
      */
     template <typename Message, typename U = T, std::enable_if_t<!std::is_void_v<U>, int> = 0>
-    constexpr decltype(auto) expect(const Message &message, detail::caller _loc = {}) &
+    constexpr decltype(auto) expect(
+        const Message &message, detail::caller _loc = detail::caller::current()) &
     {
         if (!is_ok())
-            CPP_RESULT_ERROR(_loc.file, _loc.function, message);
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, message);
 
         return detail::lend<T>(storage_ref().ok_ref());
     }
@@ -6123,10 +6129,11 @@ public:
      * @pre is_ok(), otherwise CPP_RESULT_ERROR is raised with message.
      */
     template <typename Message, typename U = T, std::enable_if_t<!std::is_void_v<U>, int> = 0>
-    constexpr decltype(auto) expect(const Message &message, detail::caller _loc = {}) const &
+    constexpr decltype(auto) expect(
+        const Message &message, detail::caller _loc = detail::caller::current()) const &
     {
         if (!is_ok())
-            CPP_RESULT_ERROR(_loc.file, _loc.function, message);
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, message);
 
         return detail::lend<T>(storage_ref().ok_ref());
     }
@@ -6143,10 +6150,11 @@ public:
      * @pre is_ok(), otherwise CPP_RESULT_ERROR is raised with message.
      */
     template <typename Message>
-    constexpr detail::owned_t<T> expect(const Message &message, detail::caller _loc = {}) &&
+    constexpr detail::owned_t<T> expect(
+        const Message &message, detail::caller _loc = detail::caller::current()) &&
     {
         if (!is_ok())
-            CPP_RESULT_ERROR(_loc.file, _loc.function, message);
+            CPP_RESULT_DETAIL_ERROR_AT(_loc, message);
 
         if constexpr (!std::is_void_v<T>)
             return compat::move(*this).storage_ref().take_ok();
@@ -6659,14 +6667,30 @@ CPP_RESULT_NAMESPACE_END
 
 /**
  * @brief Token pasting and argument-count dispatch for CPP_RESULT_TRY. CPP_RESULT_DETAIL_TRY_EXPAND
- *        makes MSVC's traditional preprocessor split __VA_ARGS__ before the selection, as
- *        CPP_RESULT_ERROR does.
+ *        makes MSVC's traditional preprocessor split __VA_ARGS__ before the selection.
  */
 #define CPP_RESULT_DETAIL_TRY_CONCAT_IMPL(a, b) a##b
 #define CPP_RESULT_DETAIL_TRY_CONCAT(a, b)      CPP_RESULT_DETAIL_TRY_CONCAT_IMPL(a, b)
 #define CPP_RESULT_DETAIL_TRY_EXPAND(x)         x
-#define CPP_RESULT_DETAIL_TRY_PICK(                                                               \
-    _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, _name, ...)             \
+#define CPP_RESULT_DETAIL_TRY_PICK( \
+    _1,                             \
+    _2,                             \
+    _3,                             \
+    _4,                             \
+    _5,                             \
+    _6,                             \
+    _7,                             \
+    _8,                             \
+    _9,                             \
+    _10,                            \
+    _11,                            \
+    _12,                            \
+    _13,                            \
+    _14,                            \
+    _15,                            \
+    _16,                            \
+    _name,                          \
+    ...)                            \
     _name
 
 /**
@@ -6692,9 +6716,9 @@ CPP_RESULT_NAMESPACE_END
 #endif
 
 /**
- * @brief Clang 23 calls __COUNTER__ a C2y extension under -Wpedantic. The warning is switched off for
- *        the expansion of CPP_RESULT_TRY only; Clang applies these pragmas only at the outermost
- *        macro level, not inside a macro argument.
+ * @brief Clang 23 calls __COUNTER__ a C2y extension under -Wpedantic. The warning is switched off
+ * for the expansion of CPP_RESULT_TRY only; Clang applies these pragmas only at the outermost macro
+ * level, not inside a macro argument.
  */
 #if defined(__clang__) && defined(__has_warning)
 #    if __has_warning("-Wc2y-extensions")
@@ -6712,9 +6736,9 @@ CPP_RESULT_NAMESPACE_END
 /**
  * @brief Rejects an expression that is not a Result with a readable message.
  */
-#define CPP_RESULT_DETAIL_TRY_CHECK(tmp)                          \
-    static_assert(                                                \
-        CPP_RESULT_ROOT::detail::is_result_v<decltype(tmp)>,      \
+#define CPP_RESULT_DETAIL_TRY_CHECK(tmp)                     \
+    static_assert(                                           \
+        CPP_RESULT_ROOT::detail::is_result_v<decltype(tmp)>, \
         "CPP_RESULT_TRY needs an expression of Result type.")
 
 /**
@@ -6722,13 +6746,12 @@ CPP_RESULT_NAMESPACE_END
  *        variable tmp, returns its error from the enclosing function, and otherwise initializes or
  *        assigns the declaration from its value.
  */
-#define CPP_RESULT_DETAIL_TRY_BIND(tmp, decl, ...)                         \
-    auto &&tmp = (__VA_ARGS__);                                            \
-    CPP_RESULT_DETAIL_TRY_CHECK(tmp);                                      \
-    if (tmp.is_err())                                                      \
-        return CPP_RESULT_ROOT::detail::try_error<decltype(tmp)>(tmp);     \
-    CPP_RESULT_DETAIL_TRY_UNPAREN(decl) =                                  \
-        CPP_RESULT_ROOT::detail::try_take<decltype(tmp)>(tmp)
+#define CPP_RESULT_DETAIL_TRY_BIND(tmp, decl, ...)                     \
+    auto &&tmp = (__VA_ARGS__);                                        \
+    CPP_RESULT_DETAIL_TRY_CHECK(tmp);                                  \
+    if (tmp.is_err())                                                  \
+        return CPP_RESULT_ROOT::detail::try_error<decltype(tmp)>(tmp); \
+    CPP_RESULT_DETAIL_TRY_UNPAREN(decl) = CPP_RESULT_ROOT::detail::try_take<decltype(tmp)>(tmp)
 
 #define CPP_RESULT_DETAIL_TRY_N(decl, ...) \
     CPP_RESULT_DETAIL_TRY_EXPAND(          \
@@ -6738,13 +6761,13 @@ CPP_RESULT_NAMESPACE_END
  * @brief CPP_RESULT_TRY(expression): one statement that returns the error from the enclosing
  *        function and otherwise discards the value; the Result is destroyed at its end.
  */
-#define CPP_RESULT_DETAIL_TRY_1(expr)                                                \
-    do {                                                                             \
-        auto &&cpp_result_try_tmp_ = (expr);                                         \
-        CPP_RESULT_DETAIL_TRY_CHECK(cpp_result_try_tmp_);                            \
-        if (cpp_result_try_tmp_.is_err())                                            \
+#define CPP_RESULT_DETAIL_TRY_1(expr)                                                 \
+    do {                                                                              \
+        auto &&cpp_result_try_tmp_ = (expr);                                          \
+        CPP_RESULT_DETAIL_TRY_CHECK(cpp_result_try_tmp_);                             \
+        if (cpp_result_try_tmp_.is_err())                                             \
             return CPP_RESULT_ROOT::detail::try_error<decltype(cpp_result_try_tmp_)>( \
-                cpp_result_try_tmp_);                                                \
+                cpp_result_try_tmp_);                                                 \
     } while (false)
 
 /**
@@ -6770,21 +6793,36 @@ CPP_RESULT_NAMESPACE_END
  * the macro needs an explicit return type. Works in constant expressions (C++20), Err path
  * included.
  */
-#define CPP_RESULT_TRY(...)                                                                    \
-    CPP_RESULT_DETAIL_TRY_QUIET_BEGIN                                                          \
-    CPP_RESULT_DETAIL_TRY_EXPAND(CPP_RESULT_DETAIL_TRY_PICK(                                   \
-        __VA_ARGS__, CPP_RESULT_DETAIL_TRY_N, CPP_RESULT_DETAIL_TRY_N, CPP_RESULT_DETAIL_TRY_N, \
-        CPP_RESULT_DETAIL_TRY_N, CPP_RESULT_DETAIL_TRY_N, CPP_RESULT_DETAIL_TRY_N,             \
-        CPP_RESULT_DETAIL_TRY_N, CPP_RESULT_DETAIL_TRY_N, CPP_RESULT_DETAIL_TRY_N,             \
-        CPP_RESULT_DETAIL_TRY_N, CPP_RESULT_DETAIL_TRY_N, CPP_RESULT_DETAIL_TRY_N,             \
-        CPP_RESULT_DETAIL_TRY_N, CPP_RESULT_DETAIL_TRY_N, CPP_RESULT_DETAIL_TRY_N,             \
-        CPP_RESULT_DETAIL_TRY_1, unused)(__VA_ARGS__))                                         \
+#define CPP_RESULT_TRY(...)                                  \
+    CPP_RESULT_DETAIL_TRY_QUIET_BEGIN                        \
+    CPP_RESULT_DETAIL_TRY_EXPAND(CPP_RESULT_DETAIL_TRY_PICK( \
+        __VA_ARGS__,                                         \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_N,                             \
+        CPP_RESULT_DETAIL_TRY_1,                             \
+        unused)(__VA_ARGS__))                                \
     CPP_RESULT_DETAIL_TRY_QUIET_END
 
 #ifdef CPP_RESULT_DETAIL_DEFINED_RESULT_ASSERT
 #    undef CPP_RESULT_ASSERT
 #    undef CPP_RESULT_DETAIL_DEFINED_RESULT_ASSERT
 #endif
+
+#undef CPP_RESULT_DETAIL_ERROR_AT
+#undef CPP_RESULT_DETAIL_ERROR_HERE
 
 #ifdef CPP_RESULT_DETAIL_DEFINED_RESULT_ERROR
 #    undef CPP_RESULT_ERROR

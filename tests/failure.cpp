@@ -12,17 +12,16 @@
 
 namespace test {
 
+inline int panics = 0;  // how often the handler ran
+
 struct panic {
     const char *file = "";
+    int         line = 0;
     std::string message;
 
-    explicit panic(const char *msg)
-        : message(msg)
-    {
-    }
-
-    panic(const char *file_name, const char * /*function*/, const char *msg)
+    panic(const char *file_name, int line_number, const char * /*function*/, const char *msg)
         : file(file_name),
+          line(line_number),
           message(msg)
     {
     }
@@ -30,7 +29,10 @@ struct panic {
 
 }  // namespace test
 
-#define CPP_RESULT_ERROR(...) throw ::test::panic(__VA_ARGS__)
+// Two statements on purpose: a check that succeeds must run neither.
+#define CPP_RESULT_ERROR(file, line, function, message) \
+    ++::test::panics;                                   \
+    throw ::test::panic(file, line, function, message)
 
 #include "support/check.hpp"
 
@@ -64,8 +66,11 @@ bool wrong_branch_access_fails()
     CHECK(throws([] { Result<void, long>(Err(2L)).unwrap(); }));
     CHECK(throws([] { Result<int, void>(Ok(1)).unwrap_err(); }));
 
+    const int before = test::panics;
     CHECK(!throws([&] { static_cast<void>(ok.unwrap_ref()); }));
+    CHECK(!throws([&] { static_cast<void>(ok.expect("unused")); }));
     CHECK(!throws([&] { static_cast<void>(err.unwrap_err_ref()); }));
+    CHECK(test::panics == before);
 
     return true;
 }
@@ -73,13 +78,24 @@ bool wrong_branch_access_fails()
 bool reports_message_and_call_site()
 {
     Result<int, long> err = Err(1L);
+    int               line = 0;
 
     try {
+        line = __LINE__ + 1;
         static_cast<void>(err.expect("custom message"));
         CHECK(false);
     } catch (const test::panic &p) {
         CHECK(p.message == "custom message");
         CHECK(std::strstr(p.file, "failure.cpp") != nullptr);  // the caller, not the header
+        CHECK(p.line == line);
+    }
+
+    try {
+        line = __LINE__ + 1;
+        static_cast<void>(err.unwrap());
+        CHECK(false);
+    } catch (const test::panic &p) {
+        CHECK(p.line == line);
     }
 
     return true;
