@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: MIT
-//
-// State, accessors and combinator control flow. The TEST_CONSTEXPR bodies also run at compile time
-// on C++20+, where undefined behaviour is a compile error.
+
+/**
+ * @file
+ * @brief State, accessors and the control flow of the combinators.
+ *
+ * The TEST_CONSTEXPR bodies also run at compile time on C++20 and later, where undefined behavior
+ * is a compile error.
+ */
+
+// =================================================================================================
+// Standard library
+// =================================================================================================
 
 #include <memory>
 #include <string>
@@ -10,7 +19,10 @@
 
 #include "support/check.hpp"
 
-// std::string itself is constexpr only with a C++20 library that implements it.
+/**
+ * @brief TEST_CONSTEXPR and CONSTEXPR_CHECK() for tests that use std::string, which is constexpr
+ * only with a C++20 library that implements it.
+ */
 #if CPP_RESULT_HAS_CONSTEXPR && defined(__cpp_lib_constexpr_string) && \
     __cpp_lib_constexpr_string >= 201907L
 #    define TEST_CONSTEXPR_STRING       constexpr
@@ -28,6 +40,12 @@ using cpp::result::Result;
 
 using value_result = Result<int, long>;
 
+/**
+ * @brief Halves an even number.
+ *
+ * @param v Number to halve.
+ * @return Half of v, or v itself as the error if it is odd.
+ */
 TEST_CONSTEXPR value_result half(int v)
 {
     if (v % 2 != 0)
@@ -35,6 +53,13 @@ TEST_CONSTEXPR value_result half(int v)
     return Ok(v / 2);
 }
 
+// =================================================================================================
+// Accessors and combinators
+// =================================================================================================
+
+/**
+ * @brief Accessors return the active payload, and assignment switches branches.
+ */
 TEST_CONSTEXPR bool accessors()
 {
     value_result ok = Ok(1);
@@ -60,6 +85,9 @@ TEST_CONSTEXPR bool accessors()
 
 CONSTEXPR_CHECK(accessors());
 
+/**
+ * @brief Combinators run the active branch's callback only, and stop at the first error.
+ */
 TEST_CONSTEXPR bool combinators()
 {
     int  calls = 0;
@@ -95,7 +123,13 @@ TEST_CONSTEXPR bool combinators()
 
 CONSTEXPR_CHECK(combinators());
 
-// Non-trivial payloads: user-provided destructors and copies, constexpr from C++20.
+// =================================================================================================
+// Payload types
+// =================================================================================================
+
+/**
+ * @brief Payloads with their own destructor and copy operations, constexpr from C++20.
+ */
 TEST_CONSTEXPR_STRING bool non_trivial_payloads()
 {
     Result<std::string, int> ok = Ok(std::string("value"));
@@ -113,6 +147,9 @@ TEST_CONSTEXPR_STRING bool non_trivial_payloads()
 
 CONSTEXPR_STRING_CHECK(non_trivial_payloads());
 
+/**
+ * @brief Payloads that can be moved but not copied, within a branch and across.
+ */
 bool move_only_payloads()
 {
     Result<std::unique_ptr<int>, int> owned = Ok(std::make_unique<int>(7));

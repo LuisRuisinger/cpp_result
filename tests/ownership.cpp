@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MIT
-//
-// Ownership: payloads are moved rather than copied and destroyed exactly once; references keep
-// pointing at the original object; nothing dangles.
+
+/**
+ * @file
+ * @brief Ownership: payloads are moved rather than copied and destroyed exactly once, references
+ * keep pointing at the original object, and nothing dangles.
+ */
+
+// =================================================================================================
+// Standard library
+// =================================================================================================
 
 #include <string>
 #include <utility>
@@ -19,6 +26,13 @@ using test::tracking;
 
 using both = Result<tracked, tracked>;
 
+// =================================================================================================
+// Moves
+// =================================================================================================
+
+/**
+ * @brief Consuming moves the payload, only a copy copies, and every payload is destroyed once.
+ */
 bool values_are_moved_and_destroyed_once()
 {
     test::reset_tracking();
@@ -42,8 +56,12 @@ bool values_are_moved_and_destroyed_once()
     return true;
 }
 
-// Constructing goes temporary -> wrapper -> storage, so 2 moves is the floor; every further step
-// should cost exactly the moves it needs. Regression for the extra temporaries and re-wrapping.
+/**
+ * @brief Counts the move constructions of tracked objects while fn runs.
+ *
+ * @param fn Callable without arguments.
+ * @return Number of moves.
+ */
 template <typename Fn>
 int moves_for(Fn &&fn)
 {
@@ -52,6 +70,12 @@ int moves_for(Fn &&fn)
     return tracking().moves;
 }
 
+/**
+ * @brief Every step costs exactly the moves it needs.
+ *
+ * Constructing goes temporary -> wrapper -> storage, so 2 moves is the floor. Regression test for
+ * extra temporaries and re-wrapping.
+ */
 bool no_extra_moves()
 {
     CHECK(moves_for([] { both r = Ok(tracked(1)); }) == 2);
@@ -92,7 +116,9 @@ bool no_extra_moves()
     return true;
 }
 
-// A map result that is never moved can be a type that cannot move at all.
+/**
+ * @brief Can be neither copied nor moved.
+ */
 struct pinned {
     int value;
     explicit pinned(int v) noexcept
@@ -106,6 +132,9 @@ struct pinned {
     ~pinned() = default;
 };
 
+/**
+ * @brief A map result is never moved, so it can be a type that cannot move at all.
+ */
 bool non_movable_map_results()
 {
     auto two_sided = Result<int, long>(Ok(2)).map([](int v) { return pinned(v); });
@@ -119,6 +148,13 @@ bool non_movable_map_results()
     return true;
 }
 
+// =================================================================================================
+// References
+// =================================================================================================
+
+/**
+ * @brief Copying, mapping and propagating a reference payload keeps the original referent.
+ */
 bool references_keep_their_referent()
 {
     int  target = 1;
@@ -142,10 +178,14 @@ bool references_keep_their_referent()
     return true;
 }
 
+/**
+ * @brief A callback may return a reference into a temporary payload.
+ *
+ * Regression test: map must copy the referent out before the temporary dies (ASan:
+ * stack-use-after-return).
+ */
 bool no_dangling_from_value_payloads()
 {
-    // Regression: the callback returns a reference into the temporary payload; map must copy it out
-    // before that temporary dies (ASan: stack-use-after-return).
     auto r =
         Result<std::string, long>(Ok(std::string(64, 'x')))
             .map([](std::string &&s) -> std::string & { return static_cast<std::string &>(s); });
@@ -154,8 +194,15 @@ bool no_dangling_from_value_payloads()
     return true;
 }
 
-// Assigning within a branch uses the payload's own assignment: no destroy and rebuild, and a move
-// never falls back to a copy. One-sided Results included.
+// =================================================================================================
+// Assignment
+// =================================================================================================
+
+/**
+ * @brief Assigning within a branch uses the payload's own assignment.
+ *
+ * No destroy and rebuild, and a move never falls back to a copy. One-sided Results included.
+ */
 bool assignment_within_a_branch()
 {
     both a = Ok(tracked(1));
@@ -177,7 +224,9 @@ bool assignment_within_a_branch()
     return true;
 }
 
-// A payload without operator= is rebuilt in place within its branch.
+/**
+ * @brief Can be copied but not assigned.
+ */
 struct frozen {
     int value;
     explicit frozen(int v) noexcept
@@ -188,6 +237,9 @@ struct frozen {
     frozen &operator=(const frozen &) = delete;
 };
 
+/**
+ * @brief A payload without operator= is rebuilt in place within its branch.
+ */
 bool rebuilt_in_place()
 {
     Result<frozen, int>  a = Ok(frozen(1));
@@ -201,8 +253,9 @@ bool rebuilt_in_place()
     return true;
 }
 
-// A copy assignment that throws within the Ok branch leaves the Result Ok. It used to destroy the
-// payload first and report Err afterwards.
+/**
+ * @brief Throws when a negative value is copy-assigned to it.
+ */
 struct fragile {
     int value;
     explicit fragile(int v) noexcept
@@ -219,6 +272,11 @@ struct fragile {
     }
 };
 
+/**
+ * @brief A copy assignment that throws within the Ok branch leaves the Result Ok.
+ *
+ * It used to destroy the payload first and report Err afterwards.
+ */
 bool throwing_assignment_keeps_the_branch()
 {
     Result<fragile, void> a = Ok(fragile(1));
@@ -234,7 +292,10 @@ bool throwing_assignment_keeps_the_branch()
     return true;
 }
 
-// A const payload is stored unqualified: the Result stays assignable, and consuming it moves.
+/**
+ * @brief A const payload is stored unqualified: the Result stays assignable, and consuming it
+ * moves.
+ */
 bool const_payloads()
 {
     Result<const tracked, int> a = Ok(tracked(1));

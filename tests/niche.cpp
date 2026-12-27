@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: MIT
-//
-// One-sided Results keep the branch in a spare representation of the payload where the type has
-// one (bool, references, pointers to types aligned to 2 or more), and in a separate flag otherwise.
-// Every value must round-trip and keep the right branch either way.
+
+/**
+ * @file
+ * @brief Niche storage: every value round-trips and keeps the right branch.
+ *
+ * One-sided Results keep the branch in a spare representation of the payload where the type has one
+ * (bool, references, pointers to types aligned to 2 or more), and in a separate flag otherwise.
+ */
+
+// =================================================================================================
+// Standard library
+// =================================================================================================
 
 #include <cstdint>
 #include <cstring>
@@ -17,19 +25,34 @@ using cpp::result::Err;
 using cpp::result::Ok;
 using cpp::result::Result;
 
-// In an anonymous namespace on purpose: enums once had a niche found by reflection, which Clang's
-// spelling ("(anonymous namespace)::color::red") confused. They use a flag now; the values stay.
+// =================================================================================================
+// Payload types
+// =================================================================================================
+
+/**
+ * @brief Enum with consecutive values.
+ *
+ * In an anonymous namespace on purpose: enums once had a niche found by reflection, which Clang's
+ * spelling ("(anonymous namespace)::color::red") confused. They use a flag now; the values stay.
+ */
 enum class color : std::uint8_t {
     red,
     green,
     blue
 };
+
+/**
+ * @brief Enum whose values combine, so unnamed ones are valid too.
+ */
 enum class flags : std::uint8_t {
     read = 1,
     write = 2,
     exec = 4
 };
 
+/**
+ * @brief Has alignment 1, so its value may sit at any address.
+ */
 #pragma pack(push, 1)
 struct packed {
     char         tag;
@@ -37,10 +60,22 @@ struct packed {
 };
 #pragma pack(pop)
 
+/**
+ * @brief Places packed::value at an odd address.
+ */
 struct alignas(8) holder {
     packed inner;  // starts 8-aligned, so inner.value sits at an odd address
 };
 
+/**
+ * @brief Whether each value survives as the Ok and as the Err payload of a one-sided Result.
+ *
+ * Compares bytes, so NaN and negative zero count as preserved too.
+ *
+ * @tparam T Payload type.
+ * @param values Values to store.
+ * @return True if every value kept its branch and its bytes.
+ */
 template <typename T>
 bool round_trip(std::initializer_list<T> values)
 {
@@ -54,6 +89,13 @@ bool round_trip(std::initializer_list<T> values)
     return ok;
 }
 
+// =================================================================================================
+// Round trips
+// =================================================================================================
+
+/**
+ * @brief Zeros, NaNs, null and unnamed enum values are stored like any other value.
+ */
 bool edge_values_round_trip()
 {
     using f = std::numeric_limits<float>;
@@ -72,9 +114,13 @@ bool edge_values_round_trip()
     return true;
 }
 
-// Only the single value 1 is reserved, not every pointer with the low bit set: a real pointer to a
-// member of a packed struct is odd and must still round-trip. Pointers to types aligned to 1 have
-// no free bit and use a flag, so any address works for them.
+/**
+ * @brief Pointers to odd addresses are stored like any other.
+ *
+ * Only the single value 1 is reserved, not every pointer with the low bit set: a real pointer to a
+ * member of a packed struct is odd and must still round-trip. Pointers to types aligned to 1 have
+ * no free bit and use a flag, so any address works for them.
+ */
 bool pointers_round_trip()
 {
     holder h{};
@@ -89,8 +135,15 @@ bool pointers_round_trip()
     return true;
 }
 
-// Constant evaluation works for flag-backed and null-pointer niche storage alike; the bool and
-// misaligned-pointer niches are runtime-only by design.
+// =================================================================================================
+// Constant evaluation
+// =================================================================================================
+
+/**
+ * @brief Flag-backed and null-pointer niche storage work in constant expressions.
+ *
+ * The bool and misaligned-pointer niches are runtime-only by design.
+ */
 TEST_CONSTEXPR bool constant_evaluation()
 {
     Result<float, void> f = Ok(1.5F);

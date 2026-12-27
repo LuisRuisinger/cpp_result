@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MIT
-//
-// Built with -ffreestanding: the header must pick its freestanding path on its own, avoid hosted
-// headers, and still provide the full non-throwing API through its compat layer.
+
+/**
+ * @file
+ * @brief The freestanding build, compiled with -ffreestanding.
+ *
+ * The header must pick its freestanding path on its own, avoid hosted headers, and still provide
+ * the full non-throwing API through its compat layer.
+ */
 
 #include "support/check.hpp"
 
 static_assert(!CPP_RESULT_HOSTED, "this test must be built with -ffreestanding");
-static_assert(!CPP_RESULT_HAS_EXCEPTIONS);  // the hosted library's exceptions are off...
+static_assert(!CPP_RESULT_HAS_EXCEPTIONS);
 
 namespace {
 
@@ -14,11 +19,20 @@ using cpp::result::Err;
 using cpp::result::Ok;
 using cpp::result::Result;
 
+/**
+ * @brief Enum payload.
+ */
 enum class state : unsigned char {
     idle,
     busy
 };
 
+/**
+ * @brief Halves an even number.
+ *
+ * @param v Number to halve.
+ * @return Half of v, or v itself as the error if it is odd.
+ */
 Result<int, long> half(int v)
 {
     if (v % 2 != 0)
@@ -26,7 +40,13 @@ Result<int, long> half(int v)
     return Ok(v / 2);
 }
 
-// Constant evaluation in a freestanding build (std::construct_at from <memory> where available).
+// =================================================================================================
+// Freestanding API
+// =================================================================================================
+
+/**
+ * @brief Constant evaluation, with std::construct_at from <memory> where available.
+ */
 TEST_CONSTEXPR bool constant_evaluation()
 {
     CHECK(Result<int, long>(Ok(4)).map([](int v) { return v / 2; }).unwrap() == 2);
@@ -42,6 +62,9 @@ TEST_CONSTEXPR bool constant_evaluation()
 
 CONSTEXPR_CHECK(constant_evaluation());
 
+/**
+ * @brief Accessors, combinators and each kind of storage work at runtime.
+ */
 bool exercise()
 {
     CHECK(half(8).and_then(half).unwrap() == 2);
@@ -65,12 +88,20 @@ bool exercise()
     return true;
 }
 
+// =================================================================================================
+// Rollback
+// =================================================================================================
+
+// CPP_RESULT_HAS_EXCEPTIONS is 0 here, but the language's exceptions are usually still on.
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
-// ...but the language's are usually still on. A switch of branches whose construction throws must
-// then restore the old payload, as in a hosted build; it used to skip the rollback and leave the
-// Result naming a payload it had already destroyed.
+/**
+ * @brief Number of owner objects not destroyed yet.
+ */
 int owners_alive = 0;
 
+/**
+ * @brief Counts its live objects in owners_alive.
+ */
 struct owner {
     int value;
     explicit owner(int v) noexcept
@@ -95,8 +126,14 @@ struct owner {
     }
 };
 
+/**
+ * @brief Whether copying a fragile throws.
+ */
 bool fragile_throws = false;
 
+/**
+ * @brief Throws from its copy constructor while fragile_throws is set.
+ */
 struct fragile {
     int value;
     explicit fragile(int v) noexcept
@@ -112,6 +149,12 @@ struct fragile {
     fragile &operator=(const fragile &) = default;
 };
 
+/**
+ * @brief A switch of branches whose construction throws restores the old payload, as in a hosted
+ * build.
+ *
+ * It used to skip the rollback and leave the Result naming a payload it had already destroyed.
+ */
 bool rollback_without_the_hosted_library()
 {
     {
@@ -133,6 +176,9 @@ bool rollback_without_the_hosted_library()
     return true;
 }
 #else
+/**
+ * @brief Nothing to roll back without exceptions.
+ */
 bool rollback_without_the_hosted_library()
 {
     return true;
@@ -141,8 +187,12 @@ bool rollback_without_the_hosted_library()
 
 }  // namespace
 
-// Freestanding, main has no special meaning to the compiler: clang mangles it like any other
-// function unless it is given C linkage.
+/**
+ * @brief Runs the tests.
+ *
+ * Freestanding, main has no special meaning to the compiler: Clang mangles it like any other
+ * function unless it is given C linkage.
+ */
 extern "C" int main()
 {
     constant_evaluation();

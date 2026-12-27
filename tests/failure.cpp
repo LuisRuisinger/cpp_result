@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: MIT
-//
-// Failure paths. CPP_RESULT_ERROR is routed into an exception (the documented customisation point)
-// so every wrong-branch access is observable in process.
+
+/**
+ * @file
+ * @brief Failure paths: what a broken precondition reports, and through what.
+ *
+ * CPP_RESULT_ERROR, the documented customization point, throws here, so a failed access can be
+ * observed without ending the process.
+ */
+
+// =================================================================================================
+// Standard library
+// =================================================================================================
 
 #include <cstdint>
 #include <cstdlib>
@@ -10,15 +19,32 @@
 #include <stdexcept>
 #include <string>
 
+// =================================================================================================
+// Error handler
+// =================================================================================================
+
 namespace test {
 
-inline int panics = 0;  // how often the handler ran
+/**
+ * @brief How often the handler ran.
+ */
+inline int panics = 0;
 
+/**
+ * @brief Exception thrown by this file's CPP_RESULT_ERROR.
+ */
 struct panic {
-    const char *file = "";
-    int         line = 0;
-    std::string message;
+    const char *file = "";  // source file of the failed access
+    int         line = 0;   // line of the failed access
+    std::string message;    // what went wrong
 
+    /**
+     * @brief Records what CPP_RESULT_ERROR was called with, except for the function.
+     *
+     * @param file_name Source file of the failed access.
+     * @param line_number Line of the failed access.
+     * @param msg What went wrong.
+     */
     panic(const char *file_name, int line_number, const char * /*function*/, const char *msg)
         : file(file_name),
           line(line_number),
@@ -29,7 +55,11 @@ struct panic {
 
 }  // namespace test
 
-// Two statements on purpose: a check that succeeds must run neither.
+/**
+ * @brief Counts the call and throws a test::panic.
+ *
+ * Two statements on purpose: a check that succeeds must run neither.
+ */
 #define CPP_RESULT_ERROR(file, line, function, message) \
     ++::test::panics;                                   \
     throw ::test::panic(file, line, function, message)
@@ -42,6 +72,13 @@ using cpp::result::Err;
 using cpp::result::Ok;
 using cpp::result::Result;
 
+/**
+ * @brief Whether calling fn throws an Exception. Any other exception passes through.
+ *
+ * @tparam Exception Expected exception type.
+ * @param fn Callable without arguments.
+ * @return True if fn threw an Exception, false if it returned.
+ */
 template <typename Exception = test::panic, typename Fn>
 bool throws(Fn &&fn)
 {
@@ -53,6 +90,13 @@ bool throws(Fn &&fn)
     return false;
 }
 
+// =================================================================================================
+// Checked accessors
+// =================================================================================================
+
+/**
+ * @brief Accessing the wrong branch runs the handler; accessing the right one never does.
+ */
 bool wrong_branch_access_fails()
 {
     Result<int, long> ok = Ok(1);
@@ -75,6 +119,9 @@ bool wrong_branch_access_fails()
     return true;
 }
 
+/**
+ * @brief The handler receives the message, and the file and line of the user's call.
+ */
 bool reports_message_and_call_site()
 {
     Result<int, long> err = Err(1L);
@@ -101,6 +148,9 @@ bool reports_message_and_call_site()
     return true;
 }
 
+/**
+ * @brief unwrap_or_throw() throws the error as its own type, or bad_result_access without one.
+ */
 bool unwrap_or_throw()
 {
     Result<int, std::runtime_error> ok = Ok(1);
@@ -119,9 +169,16 @@ bool unwrap_or_throw()
     return true;
 }
 
-// Converts to a pointer forged to the niche sentinel (the address 1), through a conversion that may
-// throw: building the Result is then not noexcept, so only the library's own guarantee stops the
-// report from unwinding.
+// =================================================================================================
+// Niche sentinel
+// =================================================================================================
+
+/**
+ * @brief Converts to a pointer forged to the niche sentinel, the address 1.
+ *
+ * The conversion may throw, so building the Result is not noexcept: only the library's own
+ * guarantee stops the report from unwinding.
+ */
 struct forged_address {
     operator std::int32_t *() const  // NOLINT(google-explicit-constructor)
     {
@@ -129,9 +186,12 @@ struct forged_address {
     }
 };
 
-// Storing the sentinel is a broken precondition. It is reported through CPP_RESULT_ERROR and never
-// throws: this file's throwing handler ends in std::terminate() instead of unwinding. Runs last: it
-// ends the process.
+/**
+ * @brief Storing the sentinel is reported through CPP_RESULT_ERROR, but never throws.
+ *
+ * It is a broken precondition, so this file's throwing handler ends in std::terminate() instead of
+ * unwinding. Ends the process with the test's exit code, so it has to run last.
+ */
 [[noreturn]] void forged_pointer_terminates()
 {
     std::set_terminate([] { std::_Exit(test::report()); });

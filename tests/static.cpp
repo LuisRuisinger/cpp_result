@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MIT
-//
-// Compile-time contracts: storage sizes, conversions that would dangle, and the value category
-// each accessor returns. Passes by compiling.
+
+/**
+ * @file
+ * @brief Compile-time contracts: storage sizes, conversions that would dangle, and the value
+ * category each accessor returns. Passes by compiling.
+ */
+
+// =================================================================================================
+// Includes
+// =================================================================================================
 
 #include <cpp/result/result.hpp>
 #include <cstddef>
@@ -13,10 +20,23 @@
 #include <utility>
 #include <vector>
 
-// Only named in unevaluated operands, like std::declval.
+// =================================================================================================
+// Helpers
+// =================================================================================================
+
+/**
+ * @brief An lvalue of type R for unevaluated operands. Declared only, like std::declval.
+ *
+ * @tparam R Object type.
+ */
 template <typename R>
 R &lvalue() noexcept;
 
+/**
+ * @brief An rvalue of type R for unevaluated operands. Declared only, like std::declval.
+ *
+ * @tparam R Object type.
+ */
 template <typename R>
 R &&rvalue() noexcept;
 
@@ -26,18 +46,30 @@ using cpp::result::Result;
 using cpp::result::wrapper::Err;
 using cpp::result::wrapper::Ok;
 
+/**
+ * @brief Enum payload.
+ */
 enum class scoped : std::uint8_t {
     a,
     b
 };
 
+/**
+ * @brief Base and derived class, for pointer conversions between references.
+ */
 struct base {};
 struct derived : base {};
 
+/**
+ * @brief Aligned to 2 or more, so pointers to it have a niche.
+ */
 struct aligned {
     int value;
 };
 
+/**
+ * @brief Has alignment 1, so pointers to it have no niche.
+ */
 #pragma pack(push, 1)
 struct packed {
     char tag;
@@ -45,11 +77,14 @@ struct packed {
 };
 #pragma pack(pop)
 
+/**
+ * @brief Never defined.
+ */
 struct incomplete;
 
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
 // Layout
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
 
 // Niche: a one-sided Result is the size of its payload when the payload type has a representation
 // no valid value uses: bool (0xfe), references (null), and pointers to types aligned to 2 or more
@@ -90,19 +125,20 @@ static_assert(sizeof(Result<incomplete &, std::string>) > sizeof(std::string));
 static_assert(std::is_trivially_copyable_v<Result<int, int>>);
 static_assert(!std::is_trivially_destructible_v<Result<int, std::string>>);
 
-// -------------------------------------------------------------------------------------------------
-// Reference binding: lvalues only, never dropping const, only safe pointer conversions
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
+// Reference binding
+// =================================================================================================
 
+// Lvalues only, never dropping const, only safe pointer conversions.
 static_assert(std::is_constructible_v<Result<const int &, int>, Ok<int &>>);
 static_assert(std::is_constructible_v<Result<base &, int>, Ok<derived &>>);
 static_assert(!std::is_constructible_v<Result<const int &, int>, Ok<int>>);  // would dangle
 static_assert(!std::is_constructible_v<Result<int &, int>, Ok<const int &>>);
 static_assert(!std::is_constructible_v<Result<derived &, int>, Ok<base &>>);
 
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
 // Accessor return types
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
 
 using value = Result<std::string, long>;
 using reference = Result<int &, long>;
@@ -114,13 +150,22 @@ static_assert(std::is_same_v<decltype(rvalue<Result<std::string, void>>().unwrap
 static_assert(
     std::is_same_v<decltype(rvalue<Result<void, std::string>>().unwrap_err()), std::string>);
 
-// Borrowing is for lvalues only: a reference into a temporary would dangle once bound.
+/**
+ * @brief Whether unwrap_ref() can be called on an R.
+ *
+ * @tparam R Result type, with its value category.
+ */
 template <typename R, typename = void>
 struct can_borrow : std::false_type {};
 
 template <typename R>
 struct can_borrow<R, std::void_t<decltype(std::declval<R>().unwrap_ref())>> : std::true_type {};
 
+/**
+ * @brief Whether unwrap_err_ref() can be called on an R.
+ *
+ * @tparam R Result type, with its value category.
+ */
 template <typename R, typename = void>
 struct can_borrow_err : std::false_type {};
 
@@ -128,11 +173,16 @@ template <typename R>
 struct can_borrow_err<R, std::void_t<decltype(std::declval<R>().unwrap_err_ref())>>
     : std::true_type {};
 
+// Borrowing is for lvalues only: a reference into a temporary would dangle once bound.
 static_assert(can_borrow<value &>::value && can_borrow<const value &>::value);
 static_assert(!can_borrow<value>::value && !can_borrow<const value>::value);
 static_assert(can_borrow_err<value &>::value && !can_borrow_err<value>::value);
 
-// unwrap() takes no message: a string must not convert to the call site it captures by default.
+/**
+ * @brief Whether unwrap() accepts a string.
+ *
+ * @tparam R Result type, with its value category.
+ */
 template <typename R, typename = void>
 struct unwraps_with_message : std::false_type {};
 
@@ -140,6 +190,7 @@ template <typename R>
 struct unwraps_with_message<R, std::void_t<decltype(std::declval<R>().unwrap("message"))>>
     : std::true_type {};
 
+// unwrap() takes no message: a string must not convert to the call site it captures by default.
 static_assert(!std::is_convertible_v<const char *, cpp::result::detail::caller>);
 static_assert(!unwraps_with_message<value &>::value && !unwraps_with_message<value>::value);
 static_assert(!unwraps_with_message<Result<void, long> &>::value);
@@ -148,10 +199,11 @@ static_assert(!unwraps_with_message<Result<void, long> &>::value);
 static_assert(std::is_same_v<decltype(std::as_const(lvalue<reference>()).unwrap_ref()), int &>);
 static_assert(std::is_same_v<decltype(rvalue<reference>().unwrap()), int &>);
 
-// -------------------------------------------------------------------------------------------------
-// const payloads: stored unqualified, lent as const, handed over plain when consumed
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
+// const payloads
+// =================================================================================================
 
+// Stored unqualified, lent as const, handed over plain when consumed.
 using const_value = Result<const std::string, const long>;
 
 static_assert(std::is_same_v<decltype(lvalue<const_value>().unwrap_ref()), const std::string &>);
@@ -167,10 +219,11 @@ static_assert(sizeof(Result<const int *, void>) == sizeof(int *));
 static_assert(
     std::is_same_v<decltype(lvalue<Result<const int &, int>>().unwrap_ref()), const int &>);
 
-// -------------------------------------------------------------------------------------------------
-// Conversions: explicit constructors need direct-initialization, as with std::expected
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
+// Conversions
+// =================================================================================================
 
+// Explicit constructors need direct-initialization, as with std::expected.
 static_assert(std::is_constructible_v<Result<std::unique_ptr<int>, int>, Ok<int *>>);
 static_assert(!std::is_convertible_v<Ok<int *>, Result<std::unique_ptr<int>, int>>);
 static_assert(std::is_constructible_v<Result<std::vector<int>, int>, Ok<int>>);
@@ -179,7 +232,12 @@ static_assert(!std::is_convertible_v<Err<int>, Result<int, std::vector<int>>>);
 static_assert(std::is_convertible_v<Ok<const char *>, Result<std::string, int>>);
 static_assert(std::is_convertible_v<Ok<int>, Result<long, int>>);
 
-// unwrap_or takes a fallback that converts implicitly, like std::expected::value_or.
+/**
+ * @brief Whether unwrap_or() on an R accepts a U.
+ *
+ * @tparam R Result type, with its value category.
+ * @tparam U Type of the fallback.
+ */
 template <typename R, typename U, typename = void>
 struct has_unwrap_or : std::false_type {};
 
@@ -187,6 +245,7 @@ template <typename R, typename U>
 struct has_unwrap_or<R, U, std::void_t<decltype(std::declval<R>().unwrap_or(std::declval<U>()))>>
     : std::true_type {};
 
+// unwrap_or takes a fallback that converts implicitly, like std::expected::value_or.
 static_assert(has_unwrap_or<Result<std::string, int>, const char *>::value);
 static_assert(!has_unwrap_or<Result<std::unique_ptr<int>, int>, int *>::value);
 
@@ -197,10 +256,13 @@ static_assert(!std::is_constructible_v<Result<int, std::string_view>, Err<std::s
 static_assert(std::is_constructible_v<Result<std::string_view, int>, Ok<std::string &>>);
 static_assert(std::is_constructible_v<Result<std::string_view, int>, Ok<const char *>>);
 
-// -------------------------------------------------------------------------------------------------
-// Assignment: deleted when a throw could leave neither branch behind; noexcept only when true
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
+// Assignment and noexcept
+// =================================================================================================
 
+/**
+ * @brief Every copy and move may throw.
+ */
 struct throwing_copy {
     throwing_copy() = default;
     throwing_copy(const throwing_copy &) noexcept(false)
@@ -219,6 +281,9 @@ struct throwing_copy {
     }
 };
 
+/**
+ * @brief Can be neither copied nor moved.
+ */
 struct pinned {
     explicit pinned(int)
     {
@@ -227,6 +292,9 @@ struct pinned {
     pinned &operator=(const pinned &) = delete;
 };
 
+/**
+ * @brief Can be copied but not assigned.
+ */
 struct frozen {
     int value;
     explicit frozen(int v)
@@ -237,6 +305,9 @@ struct frozen {
     frozen &operator=(const frozen &) = delete;
 };
 
+/**
+ * @brief Only its move assignment may throw.
+ */
 struct throwing_move_assign {
     throwing_move_assign() = default;
     throwing_move_assign(throwing_move_assign &&) noexcept = default;
@@ -251,10 +322,12 @@ struct throwing_move_assign {
 static_assert(!std::is_copy_assignable_v<Result<throwing_copy, throwing_copy>>);
 static_assert(std::is_copy_assignable_v<Result<throwing_copy, int>>);
 static_assert(!std::is_copy_assignable_v<Result<pinned, int>>);
+
 // A payload without operator= is rebuilt in place within its branch.
 static_assert(std::is_copy_assignable_v<Result<frozen, int>>);
 static_assert(std::is_move_assignable_v<Result<std::unique_ptr<int>, int>>);
 static_assert(std::is_trivially_copy_assignable_v<Result<int, int>>);
+
 // noexcept follows the payload's own operations.
 static_assert(!std::is_nothrow_move_assignable_v<Result<throwing_move_assign, int>>);
 static_assert(!std::is_nothrow_move_assignable_v<Result<throwing_move_assign, void>>);

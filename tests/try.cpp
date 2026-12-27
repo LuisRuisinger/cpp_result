@@ -1,8 +1,17 @@
 // SPDX-License-Identifier: MIT
-//
-// CPP_RESULT_TRY: early return of the error; otherwise the value initializes or is assigned to the
-// first argument. Standard C++, so this runs with every compiler. Bodies marked TEST_CONSTEXPR
-// also run at compile time on C++20, Err paths included.
+
+/**
+ * @file
+ * @brief CPP_RESULT_TRY: returns the error early, and otherwise initializes or assigns its first
+ * argument.
+ *
+ * Standard C++, so this runs with every compiler. Bodies marked TEST_CONSTEXPR also run at compile
+ * time on C++20 and later, Err paths included.
+ */
+
+// =================================================================================================
+// Standard library
+// =================================================================================================
 
 #include <string>
 #include <type_traits>
@@ -17,6 +26,12 @@ using cpp::result::Err;
 using cpp::result::Ok;
 using cpp::result::Result;
 
+/**
+ * @brief Halves an even number.
+ *
+ * @param v Number to halve.
+ * @return Half of v, or v itself as the error if it is odd.
+ */
 TEST_CONSTEXPR Result<int, long> half(int v)
 {
     if (v % 2 != 0)
@@ -24,10 +39,13 @@ TEST_CONSTEXPR Result<int, long> half(int v)
     return Ok(v / 2);
 }
 
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
 // Values, void payloads and error conversion
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
 
+/**
+ * @brief Declares a variable per step, and stops at the first error.
+ */
 TEST_CONSTEXPR Result<int, long> quarter(int v)
 {
     CPP_RESULT_TRY(const int h, half(v));
@@ -35,6 +53,9 @@ TEST_CONSTEXPR Result<int, long> quarter(int v)
     return Ok(q);
 }
 
+/**
+ * @brief Has no value to unwrap, only an error to propagate.
+ */
 TEST_CONSTEXPR Result<void, long> check_even(int v)
 {
     if (v % 2 != 0)
@@ -42,6 +63,9 @@ TEST_CONSTEXPR Result<void, long> check_even(int v)
     return Ok();
 }
 
+/**
+ * @brief Uses the form without a declaration.
+ */
 TEST_CONSTEXPR Result<int, long> checked_double(int v)
 {
     CPP_RESULT_TRY(check_even(v));  // a Result<void, E>: propagates only
@@ -49,13 +73,18 @@ TEST_CONSTEXPR Result<int, long> checked_double(int v)
     return Ok(v * 2);
 }
 
-// The error converts implicitly into the enclosing function's error type.
+/**
+ * @brief The error converts implicitly into the enclosing function's error type.
+ */
 TEST_CONSTEXPR Result<long, long long> widened(int v)
 {
     CPP_RESULT_TRY(const int h, half(v));
     return Ok(static_cast<long>(h));
 }
 
+/**
+ * @brief Fails without an error payload.
+ */
 TEST_CONSTEXPR Result<int, void> maybe(bool ok)
 {
     if (ok)
@@ -63,13 +92,19 @@ TEST_CONSTEXPR Result<int, void> maybe(bool ok)
     return Err();
 }
 
+/**
+ * @brief Propagates an Err without a payload.
+ */
 TEST_CONSTEXPR Result<int, void> void_error(bool ok)
 {
     CPP_RESULT_TRY(const int v, maybe(ok));
     return Ok(v + 1);
 }
 
-// Each use gets its own hidden name, so several may share a line (no redefinition, no -Wshadow).
+/**
+ * @brief Each use gets its own hidden name, so several may share a line (no redefinition, no
+ * -Wshadow).
+ */
 TEST_CONSTEXPR Result<int, long> same_line(int v)
 {
     // clang-format off
@@ -78,11 +113,16 @@ TEST_CONSTEXPR Result<int, long> same_line(int v)
     return Ok(a + b);
 }
 
-// Assigning to an existing variable or member instead of declaring one.
+/**
+ * @brief Has a member to assign to.
+ */
 struct settings {
     int port = 0;
 };
 
+/**
+ * @brief Assigns to an existing variable and member instead of declaring one.
+ */
 TEST_CONSTEXPR Result<int, long> assigned(int v)
 {
     int      value = -1;
@@ -92,12 +132,20 @@ TEST_CONSTEXPR Result<int, long> assigned(int v)
     return Ok(value + s.port);
 }
 
-// A declaration with a comma goes in parentheses.
+/**
+ * @brief Can be taken apart by a structured binding.
+ */
 struct pair {
     int first;
     int second;
 };
 
+/**
+ * @brief Splits a number into tens and ones.
+ *
+ * @param v Number to split.
+ * @return Both digits, or v itself as the error if it is negative.
+ */
 TEST_CONSTEXPR Result<pair, long> split(int v)
 {
     if (v < 0)
@@ -105,12 +153,18 @@ TEST_CONSTEXPR Result<pair, long> split(int v)
     return Ok(pair{v / 10, v % 10});
 }
 
+/**
+ * @brief A declaration with a comma goes in parentheses.
+ */
 TEST_CONSTEXPR Result<int, long> digit_sum(int v)
 {
     CPP_RESULT_TRY((auto [tens, ones]), split(v));
     return Ok(tens + ones);
 }
 
+/**
+ * @brief Both paths of every function above.
+ */
 TEST_CONSTEXPR bool values()
 {
     auto ok = quarter(8);
@@ -151,13 +205,19 @@ TEST_CONSTEXPR bool values()
 
 CONSTEXPR_CHECK(values());
 
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
 // References
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
 
+/**
+ * @brief Referents of the reference payloads below.
+ */
 int  target = 1;
 long error_target = 2;
 
+/**
+ * @brief Finds target, or fails.
+ */
 Result<int &, long> find(bool ok)
 {
     if (ok)
@@ -165,18 +225,26 @@ Result<int &, long> find(bool ok)
     return Err(3L);
 }
 
+/**
+ * @brief Class type to refer to.
+ */
 struct point {
     int x = 0;
 };
 
 point origin;
 
+/**
+ * @brief Finds origin, as const.
+ */
 Result<const point &, long> find_point()
 {
     return Ok(origin);
 }
 
-// A reference declaration binds to the referent itself.
+/**
+ * @brief A reference declaration binds to the referent itself.
+ */
 Result<int *, long> address_of_found(bool ok)
 {
     CPP_RESULT_TRY(int &found, find(ok));
@@ -184,7 +252,9 @@ Result<int *, long> address_of_found(bool ok)
     return Ok(&found);
 }
 
-// auto & deduces the referent's type, const included.
+/**
+ * @brief auto & deduces the referent's type, const included.
+ */
 Result<void, long> deduced_references()
 {
     CPP_RESULT_TRY(auto &held, find(true));
@@ -198,17 +268,26 @@ Result<void, long> deduced_references()
     return Ok();
 }
 
+/**
+ * @brief Fails with a reference to error_target.
+ */
 Result<int, long &> fails_by_reference()
 {
     return Err(error_target);
 }
 
+/**
+ * @brief Propagates a reference error.
+ */
 Result<void, long &> forwards_reference_error()
 {
     CPP_RESULT_TRY(fails_by_reference());
     return Ok();
 }
 
+/**
+ * @brief Values and errors that are references keep their referent.
+ */
 bool references()
 {
     target = 1;
@@ -230,30 +309,45 @@ bool references()
     return true;
 }
 
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
 // Evaluation, named Results and lambdas
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
 
+/**
+ * @brief How often counted() ran.
+ */
 int evaluations = 0;
 
+/**
+ * @brief Counts its calls.
+ */
 Result<int, long> counted(int v)
 {
     ++evaluations;
     return Ok(v);
 }
 
+/**
+ * @brief Unwraps a call with a side effect.
+ */
 Result<int, long> evaluate_once()
 {
     CPP_RESULT_TRY(const int v, counted(5));
     return Ok(v);
 }
 
+/**
+ * @brief Unwraps a named Result.
+ */
 Result<std::size_t, int> length_of(const Result<std::string, int> &named)
 {
     CPP_RESULT_TRY(const std::string copy, named);
     return Ok(copy.size());
 }
 
+/**
+ * @brief The expression runs once, a named Result stays intact, and lambdas can use the macro.
+ */
 bool evaluation_and_lvalues()
 {
     evaluations = 0;
@@ -284,14 +378,17 @@ bool evaluation_and_lvalues()
     return true;
 }
 
-// -------------------------------------------------------------------------------------------------
-// Moves: the value and the error each move exactly once out of the unwrapped temporary
-// -------------------------------------------------------------------------------------------------
+// =================================================================================================
+// Moves
+// =================================================================================================
 
 using test::tracked;
 using test::tracking;
 using both = Result<tracked, tracked>;
 
+/**
+ * @brief Makes a Result to unwrap, for 2 moves: temporary -> wrapper -> storage.
+ */
 both make(bool ok)
 {
     if (ok)
@@ -299,18 +396,26 @@ both make(bool ok)
     return Err(tracked(2));
 }
 
+/**
+ * @brief Unwraps a Result and wraps its value again.
+ */
 both forward_through(bool ok)
 {
     CPP_RESULT_TRY(tracked value, make(ok));
     return Ok(std::move(value));
 }
 
-// A const payload is stored unqualified, so it still moves out of a temporary.
+/**
+ * @brief A const payload is stored unqualified, so it still moves out of a temporary.
+ */
 Result<const tracked, int> make_const()
 {
     return Ok(tracked(3));
 }
 
+/**
+ * @brief The value and the error each move exactly once out of the unwrapped temporary.
+ */
 bool moves()
 {
     // Building the Result inside make() costs 2 moves (temporary -> wrapper -> storage).
