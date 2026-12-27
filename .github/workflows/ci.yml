@@ -108,13 +108,25 @@ jobs:
           cmake --build build-fetched
           ctest --test-dir build-fetched --output-on-failure --no-tests=error
 
-  # One check for branch protection to require, whatever the matrix looks like.
+  # One check for branch protection to require, whatever the matrix looks like. It asks for the result
+  # of every single job, because needs.*.result missed jobs that never got a runner. The filter leaves
+  # out this job and the one in release.yml that waits for it.
   passed:
     if: always()
     needs: [lint, version, test, sanitizers, package]
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
     steps:
       - name: Require every job to have succeeded
         env:
-          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
-        run: test "$FAILED" = false
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100
+          FILTER: >-
+            .jobs[] | select(.name | test("passed$|^publish$") | not)
+            | "\(.conclusion) \(.name)"
+        run: |
+          results="$(gh api --paginate "$JOBS" --jq "$FILTER")"
+          echo "$results"
+          test -n "$results"
+          ! grep -v '^success ' <<< "$results"
