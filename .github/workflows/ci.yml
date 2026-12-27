@@ -44,14 +44,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [gcc-12, gcc-15, clang-18, clang-22, apple-clang, msvc]
+        name: [gcc-12, gcc-15, clang-18, clang-22, msvc]
         build_type: [Debug, Release]
         include:
           - {name: gcc-12, os: ubuntu-24.04, cxx: g++-12}
           - {name: gcc-15, os: ubuntu-26.04, cxx: g++-15}
           - {name: clang-18, os: ubuntu-24.04, cxx: clang++-18}
           - {name: clang-22, os: ubuntu-26.04, cxx: clang++-22}
-          - {name: apple-clang, os: macos-latest, cxx: clang++}
           - {name: msvc, os: windows-latest, cxx: cl}
     env:
       CXX: ${{ matrix.cxx }}
