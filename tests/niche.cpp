@@ -51,23 +51,6 @@ enum class flags : std::uint8_t {
 };
 
 /**
- * @brief Has alignment 1, so its value may sit at any address.
- */
-#pragma pack(push, 1)
-struct packed {
-    char         tag;
-    std::int32_t value;
-};
-#pragma pack(pop)
-
-/**
- * @brief Places packed::value at an odd address.
- */
-struct alignas(8) holder {
-    packed inner;  // starts 8-aligned, so inner.value sits at an odd address
-};
-
-/**
  * @brief Whether each value survives as the Ok and as the Err payload of a one-sided Result.
  *
  * Compares bytes, so NaN and negative zero count as preserved too.
@@ -123,8 +106,9 @@ bool edge_values_round_trip()
  */
 bool pointers_round_trip()
 {
-    holder h{};
-    auto  *odd = &h.inner.value;
+    alignas(std::int32_t) unsigned char bytes[2 * sizeof(std::int32_t)] = {};
+
+    auto *odd = reinterpret_cast<std::int32_t *>(bytes + 1);  // never dereferenced
     CHECK((reinterpret_cast<std::uintptr_t>(odd) & 1U) == 1U);
     CHECK(round_trip<std::int32_t *>({odd}));
 
