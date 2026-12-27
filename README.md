@@ -8,9 +8,10 @@ A Rust-inspired `Result<T, E>` type for C++17 and later.
 - `void` specializations
 - lvalue reference support
 - functional chaining via `map`, `map_err`, `map_or`, `map_or_else`, `and_then`, and `or_else`
-- niche storage: `Result<T, void>` and `Result<void, E>` are pointer-sized for types with a
-  discoverable niche (`bool`, `float`, `double`, pointers, and enums), and `Result<T&, E&>` packs
-  the branch flag into the low bit of the stored pointer
+- niche storage: `Result<T, void>` and `Result<void, E>` are no larger than their payload for `bool`,
+  references, and pointers to types aligned to 2 or more, and `Result<T&, E&>` packs the branch flag
+  into the low bit of the stored pointer if both types are aligned to 2 or more; every other type
+  uses a separate flag
 - freestanding support, detected automatically
 
 ## Requirements
@@ -42,9 +43,6 @@ find_package(cpp_result 0.1.0 REQUIRED)
 
 target_link_libraries(your_target PRIVATE cpp::result)
 ```
-
-Both spell the dependency `cpp::result`, so switching between a vendored and an installed copy
-needs no source changes.
 
 Include:
 
@@ -89,6 +87,7 @@ Result<Config, Error> load(std::string_view path)
     CPP_RESULT_TRY(std::string text, read_file(path));  // returns the Err, or initializes text
     CPP_RESULT_TRY(Config config, parse(text));
     CPP_RESULT_TRY(validate(config));                   // no declaration: just propagates
+
     return Ok(std::move(config));
 }
 ```
@@ -105,10 +104,6 @@ CPP_RESULT_TRY(config.port, parse(text));  // assigns
 CPP_RESULT_TRY((auto [w, h]), size());
 ```
 
-It is a statement in standard C++, so it works with every compiler and, from C++20, in constant
-expressions. It cannot be used inside another expression, the form with a declaration cannot be the
-body of an unbraced `if` or loop, and a lambda using it needs an explicit return type.
-
 ## Namespace
 
 The library lives in `cpp::result`, mirrored by the include path `<cpp/result/result.hpp>`.
@@ -124,20 +119,17 @@ acme::outcome::Result<int, int> f();
 ```
 
 Translation units that disagree on `CPP_RESULT_NAMESPACE` produce distinct, unrelated types, so a
-mismatch is a compile error at the boundary rather than an ODR violation.
+mismatch is a compile error at the boundary instead of an ODR violation.
 
 ## Freestanding
 
-Freestanding mode is selected automatically from `__STDC_HOSTED__`; there is no opt-in macro. In
+Freestanding mode (GCC, Clang only) is selected automatically from `__STDC_HOSTED__`; there is no opt-in macro. In
 this mode the header avoids hosted-only dependencies such as `<iostream>`, `<stdexcept>`, and
 exception-based APIs, reaching the few facilities it needs through `CPP_RESULT_NAMESPACE::compat`
 instead of `std`.
 
-Freestanding builds need GCC or Clang. MSVC has no freestanding mode, and its kernel mode (`/kernel`)
-is not supported; the header rejects both with an `#error`.
-
 Errors trap via `__builtin_trap()` by default; see [Custom error handler](#custom-error-handler) to
-change that.
+change this behavior.
 
 `unwrap_or_throw()` is only available for hosted builds with exceptions enabled, and requires `E`
 to derive from `std::exception`; the error is thrown as its own type. A `Result<T, void>` holding an
@@ -157,18 +149,9 @@ Define it before including the header to use your own handler:
 
 `file`, `line` and `function` are where your code called `unwrap()` or `expect()`; for the library's
 internal checks they point into the header. `message` is a string literal, or whatever you passed to
-`expect()`, so a handler taking `const char *` only accepts such messages there.
+`expect()`. Such custom handled **must not return!**
 
-**The handler must not return.** `unwrap()` on an Err has no value to give back, so if the handler
-returns, the code goes on to read one that does not exist, which is undefined behavior. The library
-adds no check of its own after the handler.
-
-If the handler calls a function of yours, mark that function `[[noreturn]]`, as `my_panic` above. This
-is recommended, not required: a function that always throws or aborts works without it. But the
-compiler cannot tell that from a declaration alone, and with the attribute it can warn, where the
-function is defined, if the function may return after all.
-
-Allowed, because control never comes back:
+Allowed, since the control path never comes back afterwards:
 
 ```cpp
 // Several statements are fine
@@ -189,9 +172,6 @@ Allowed, because control never comes back:
         wait_for_interrupt()
 ```
 
-Cast arguments the handler does not use to `void`, as above. Otherwise the header's accessors can end
-up with unused parameters, which `-Wextra` reports.
-
 Not allowed, because they return:
 
 ```cpp
@@ -210,32 +190,16 @@ Not allowed, because they return:
         std::abort()
 ```
 
-To carry on after an error, handle it instead of unwrapping it: use `is_ok()`, `unwrap_or()`,
-`map_or()` or `CPP_RESULT_TRY`.
-
-Two more rules:
-
-- **Use the same handler in every translation unit.** Different ones violate the one-definition rule:
-  the linker keeps a single copy of each accessor, so one file's errors can end up in another file's
-  handler. Defining it once for the whole build, or in one header that wraps this one, avoids that.
-- **A throwing handler cannot be caught everywhere.** Storing a reserved niche value, such as a
-  pointer forged to the address 1 in a `Result<int *, void>`, is reported from a `noexcept` function,
-  so a throw there ends in `std::terminate()`.
-
-`CPP_RESULT_ASSERT(condition)` checks internal invariants and can be replaced the same way.
-
 ## constexpr
 
 From C++20, `Result` works in constant expressions, hosted and freestanding (with a standard library
-whose `<memory>` provides `std::construct_at`). `CPP_RESULT_HAS_CONSTEXPR` is `1` when that is the case.
+whose `<memory>` provides `std::construct_at`). `CPP_RESULT_HAS_CONSTEXPR` is `1` in that case.
 
 ```cpp
 constexpr int half(int v)
 {
     return cpp::result::Result<int, int>(cpp::result::Ok(v)).map([](int x) { return x / 2; }).unwrap();
 }
-
-static_assert(half(4) == 2);
 ```
 
 A few storage strategies stay runtime-only, because constant evaluation forbids what they rely on:
@@ -276,7 +240,6 @@ types they return.
 | `CPP_RESULT_NAMESPACE` | `cpp::result` | Relocates the library's namespace |
 | `CPP_RESULT_ERROR(file, line, function, message)` | `std::cerr` + `std::terminate` (hosted), `__builtin_trap()` (freestanding) | Unrecoverable error path, must not return; see [above](#custom-error-handler) |
 | `CPP_RESULT_ASSERT(c)` | `assert` (hosted), trap on failure (freestanding) | Internal assertions |
-| `ENUM_SENTINEL_PROBE_CANDIDATE_COUNT` | `32` | Enum niche probe depth; lower reduces compile time |
 
 CMake options (top-level builds only, except `CPP_RESULT_INSTALL`):
 

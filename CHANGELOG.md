@@ -20,24 +20,26 @@ it to `master` tags and publishes the release.
   when the check succeeded.
 - `CPP_RESULT_TRY(declaration, expr)` and `CPP_RESULT_TRY(expr)`: unwrap a Result or return its error
   from the enclosing function, like Rust's `?`. Standard C++, so it works with every compiler.
-- Niche storage: `Result<T, void>` and `Result<void, E>` are pointer-sized for types with a
-  discoverable niche, and `Result<T&, E&>` packs the branch flag into the stored pointer.
+- Niche storage: `Result<T, void>` and `Result<void, E>` are no larger than their payload for `bool`,
+  references, and pointers to types aligned to 2 or more, and `Result<T&, E&>` packs the branch flag
+  into the stored pointer if both types are aligned to 2 or more.
+- Breaking: `float`, `double` and enums no longer have a niche, because any of their representations
+  can be a valid value. One-sided Results of these types use a separate flag and are larger than in
+  0.1.0.
 - Freestanding support with GCC and Clang, detected automatically. MSVC kernel mode is rejected with
   an `#error`.
 - Corrected value categories and lifetimes when forwarding through accessors and combinators.
 - CMake package: installable `cpp::result` target with a `find_package` config.
 - Fixed: `map`, `map_err`, `map_or` and `map_or_else` returned a dangling reference when the
   callback returned a reference into a value payload.
-- Fixed: on Clang, scoped enums declared in an anonymous namespace chose a named enumerator as
-  their niche sentinel, so storing that enumerator failed at runtime.
 - Fixed: `Result` is usable in constant expressions on C++20 and later, as its `constexpr`
   markings promised; helper functions in the conversion path were missing `constexpr`.
 - Fixed: warnings under `-Wshadow` (GCC) and `-Wpedantic` at C++17 (Clang) in the header.
-- constexpr from C++20 extended to non-trivial payloads, float/double/enum niches, one-sided
-  references and freestanding builds; `CPP_RESULT_HAS_CONSTEXPR` reports availability.
-- No storage reads through an inactive union member any more: float, double, enum and reference
-  niches store a plain value, and the bool/pointer niches and tagged references inspect bytes
-  through `unsigned char` to find the active branch.
+- constexpr from C++20 extended to non-trivial payloads, one-sided references and freestanding
+  builds; `CPP_RESULT_HAS_CONSTEXPR` reports availability.
+- No storage reads through an inactive union member any more: reference niches store a plain
+  value, and the bool/pointer niches and tagged references inspect bytes through `unsigned char` to
+  find the active branch.
 - Fewer moves: callbacks borrow the payload in place, propagated branches and callback results move
   straight into the new Result, and one-sided Results construct in place. `map` went from 6 moves to
   4, propagation from 5 to 3, `Result<T, void>` construction from 4 to 2.
@@ -50,9 +52,6 @@ it to `master` tags and publishes the release.
   `cpp::result::detail` to `cpp::result`, so it can be caught by name.
 - `unwrap_ref()` and `unwrap_err_ref()` are deleted on rvalues: borrowing from a temporary dangles
   once bound. Use `unwrap()` / `unwrap_err()` on temporaries.
-- Enum sentinels use a hashed candidate sequence for every underlying size (1-byte enums used to
-  pick the first unnamed value, such as `flags{}`), with a fixed seed, so every compiler chooses
-  the same sentinel for the same enum.
 
 ## [0.1.0] - 2026-05-23
 

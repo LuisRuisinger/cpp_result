@@ -30,3 +30,6 @@ compile_commands.json
 
 # Python
 __pycache__/
+
+# graphify knowledge graph
+graphify-out/
