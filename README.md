@@ -1,73 +1,256 @@
 # cpp_result
 
-Single-header `Result<T, E>` for C++17 and onwards.
-Requires GCC or Clang.
+A Rust-inspired `Result<T, E>` type for C++17 and later.
+
+## Features
+
+- `Ok<T>` / `Err<E>` result values
+- `void` specializations
+- lvalue reference support
+- functional chaining via `map`, `map_err`, `map_or`, `map_or_else`, `and_then`, and `or_else`
+- niche storage: `Result<T, void>` and `Result<void, E>` are no larger than their payload for `bool`,
+  references, and pointers to types aligned to 2 or more, and `Result<T&, E&>` packs the branch flag
+  into the low bit of the stored pointer if both types are aligned to 2 or more; every other type
+  uses a separate flag
+- freestanding support, detected automatically
+
+## Requirements
+
+C++17 or later. Tested with GCC, at C++17, C++20 and C++23, hosted and freestanding.
+
+## Installation
+
+### FetchContent
 
 ```cmake
 include(FetchContent)
-FetchContent_Declare(result
+
+FetchContent_Declare(
+        cpp_result
         GIT_REPOSITORY https://github.com/LuisRuisinger/cpp_result.git
-        GIT_TAG        main) # more suitable would a release tag
-FetchContent_MakeAvailable(result)
-target_link_libraries(your_target PRIVATE lsr::result)
+        GIT_TAG v0.1.0
+)
+
+FetchContent_MakeAvailable(cpp_result)
+
+target_link_libraries(your_target PRIVATE cpp::result)
 ```
 
-## Why
+### Installed package
 
-- A function's signature shows that it can fail and how, instead of hiding it in `errno` or a
-  return code.
-- `Result` is `[[nodiscard]]`, and you only get the value by handling potentinal the error.
-- `map`, `map_err` and `and_then` pass errors up through layers without exceptions; Under this both the expected result and an potential error value cannot get lost and for each constructed path at compile time such values will be propagated. It is impossible to discard by accident an errornous state.
+```cmake
+find_package(cpp_result 0.1.0 REQUIRED)
 
-Compared with `std::expected`:
+target_link_libraries(your_target PRIVATE cpp::result)
+```
 
-- Under certain circumstances tag bytes or other niche optimizations are being introduced at compiletime; E.g. it is possible to abuse non-zeroness of references or alignment of pointer values or unused enum values to store bool values. The result of such optimization is that under circumstances the same `Result<T, E>` fits in 8 bytes compared to 16 with `std::expected`; As such it can be retured by a register which would else happen through a memory address.
-- It allows `void` and references on either side, e.g. `Result<Regs &, void>`.
-- `unwrap()` on an error always executed a user-defined panic hook. On `std::expected`, `*e` is undefined
-  behaviour.
-- Usable since C++17.
-- Freestanding support.
-
-## Example
+Include:
 
 ```cpp
-struct I2c { volatile std::uint32_t ctrl, status, data; };
-
-// constexpr enum probing finds values that are unused by the underlying type
-enum class I2cError : std::uint8_t { Nack, Timeout };
-
-Result<void, I2cError> wait_done(I2c &bus)
-{
-    for (int spin = 0; spin < 10'000; ++spin) {
-        const std::uint32_t s = bus.status;
-        
-        if (s & NACK) 
-            return Err(I2cError::Nack);
-            
-        if (s & DONE) 
-            return Ok();
-    }
-    
-    return Err(I2cError::Timeout);
-}
-
-Result<std::uint8_t, I2cError> read_reg(I2c &bus, std::uint8_t reg)
-{
-    bus.data = reg;
-    bus.ctrl = START;
-    
-    return wait_done(bus).map([&] { 
-        return static_cast<std::uint8_t>(bus.data); 
-    });
-}
-
-auto temp = read_reg(bus, REG_TEMP);
-if (temp.is_err())
-    return fault(temp.unwrap_err_ref());
-    
-report(std::move(temp).unwrap());
+#include <cpp/result/result.hpp>
 ```
+
+## Basic Usage
+
+```cpp
+#include <iostream>
+#include <string>
+
+#include <cpp/result/result.hpp>
+
+using namespace cpp::result;
+
+Result<float, std::string> divide(int a, int b) {
+    if (b == 0)
+        return Err(std::string("division by zero"));
+
+    return Ok(static_cast<float>(a) / b);
+}
+
+int main() {
+    auto result = divide(10, 2);
+
+    if (result.is_ok())
+        std::cout << result.unwrap_ref() << '\n';
+
+    return 0;
+}
+```
+
+## Propagating errors
+
+`CPP_RESULT_TRY` unwraps a Result or returns its error from the enclosing function, like Rust's `?`:
+
+```cpp
+Result<Config, Error> load(std::string_view path)
+{
+    CPP_RESULT_TRY(std::string text, read_file(path));  // returns the Err, or initializes text
+    CPP_RESULT_TRY(Config config, parse(text));
+    CPP_RESULT_TRY(validate(config));                   // no declaration: just propagates
+
+    return Ok(std::move(config));
+}
+```
+
+The error converts implicitly into the enclosing function's error type. The expression is evaluated
+once; a temporary's value and error are moved once, a named Result is copied from and left intact.
+
+The first argument can also bind a reference, assign to an existing object, or be a structured
+binding, which goes in parentheses because of its comma:
+
+```cpp
+CPP_RESULT_TRY(Item &item, find(key));     // a Result<Item &, E>: refers to the original object
+CPP_RESULT_TRY(config.port, parse(text));  // assigns
+CPP_RESULT_TRY((auto [w, h]), size());
+```
+
+## Namespace
+
+The library lives in `cpp::result`, mirrored by the include path `<cpp/result/result.hpp>`.
+
+Because `cpp` is a generic top-level prefix, the whole library can be relocated by defining
+`CPP_RESULT_NAMESPACE` before including the header:
+
+```cpp
+#define CPP_RESULT_NAMESPACE acme::outcome
+#include <cpp/result/result.hpp>
+
+acme::outcome::Result<int, int> f();
+```
+
+Translation units that disagree on `CPP_RESULT_NAMESPACE` produce distinct, unrelated types, so a
+mismatch is a compile error at the boundary instead of an ODR violation.
+
+## Freestanding
+
+Freestanding mode (GCC, Clang only) is selected automatically from `__STDC_HOSTED__`; there is no opt-in macro. In
+this mode the header avoids hosted-only dependencies such as `<iostream>`, `<stdexcept>`, and
+exception-based APIs, reaching the few facilities it needs through `CPP_RESULT_NAMESPACE::compat`
+instead of `std`.
+
+Errors trap via `__builtin_trap()` by default; see [Custom error handler](#custom-error-handler) to
+change this behavior.
+
+`unwrap_or_throw()` is only available for hosted builds with exceptions enabled, and requires `E`
+to derive from `std::exception`; the error is thrown as its own type. A `Result<T, void>` holding an
+Err throws `cpp::result::bad_result_access`.
+
+## Custom error handler
+
+A failed check, such as `unwrap()` on an Err, calls `CPP_RESULT_ERROR(file, line, function, message)`.
+Define it before including the header to use your own handler:
+
+```cpp
+[[noreturn]] void my_panic(const char *file, int line, const char *function, const char *message);
+
+#define CPP_RESULT_ERROR(file, line, function, message) my_panic(file, line, function, message)
+#include <cpp/result/result.hpp>
+```
+
+`file`, `line` and `function` are where your code called `unwrap()` or `expect()`; for the library's
+internal checks they point into the header. `message` is a string literal, or whatever you passed to
+`expect()`. Such custom handled **must not return!**
+
+Allowed, since the control path never comes back afterwards:
+
+```cpp
+// Several statements are fine
+#define CPP_RESULT_ERROR(file, line, function, message)                        \
+    std::fprintf(stderr, "%s:%d: %s: %s\n", file, line, function, message);    \
+    std::abort()
+
+// Throwing
+#define CPP_RESULT_ERROR(file, line, function, message) \
+    (void) (file), (void) (line), (void) (function);    \
+    throw std::runtime_error(message)
+
+// Halting, for example on a microcontroller
+#define CPP_RESULT_ERROR(file, line, function, message)                \
+    (void) (file), (void) (line), (void) (function), (void) (message); \
+    disable_interrupts();                                              \
+    for (;;)                                                           \
+        wait_for_interrupt()
+```
+
+Not allowed, because they return:
+
+```cpp
+// Only logs
+#define CPP_RESULT_ERROR(file, line, function, message) std::puts(message)
+
+// Does nothing
+#define CPP_RESULT_ERROR(file, line, function, message) ((void) 0)
+
+// Returns when NDEBUG is defined, because assert() then does nothing
+#define CPP_RESULT_ERROR(file, line, function, message) assert(false)
+
+// Returns whenever recoverable is true
+#define CPP_RESULT_ERROR(file, line, function, message) \
+    if (!recoverable)                                   \
+        std::abort()
+```
+
+## constexpr
+
+From C++20, `Result` works in constant expressions, hosted and freestanding (with a standard library
+whose `<memory>` provides `std::construct_at`). `CPP_RESULT_HAS_CONSTEXPR` is `1` in that case.
+
+```cpp
+constexpr int half(int v)
+{
+    return cpp::result::Result<int, int>(cpp::result::Ok(v)).map([](int x) { return x / 2; }).unwrap();
+}
+```
+
+A few storage strategies stay runtime-only, because constant evaluation forbids what they rely on:
+
+- niche storage for `bool` and pointers (`Result<bool, void>`, `Result<T *, void>`), which reserve a
+  bit pattern that is not a valid value of the type;
+- references paired with a small or reference error (`Result<T &, E &>`, `Result<T &, int>`), which tag
+  the pointer's low bit.
+
+C++17 builds are runtime-only: beginning an object's lifetime at compile time needs `std::construct_at`.
+
+## Notes
+
+Consuming methods such as `unwrap`, `unwrap_err`, `map`, and `and_then` are `&&`-qualified:
+
+```cpp
+auto value = std::move(result).unwrap();
+```
+
+Inspection methods such as `is_ok`, `is_err`, `unwrap_ref`, and `unwrap_err_ref` do not consume the
+result. `unwrap_ref` and `unwrap_err_ref` borrow, so they are only available on lvalues: on a
+temporary the reference would dangle once bound. Consume a temporary with `unwrap()` instead, which
+returns by value:
+
+```cpp
+make().unwrap_ref();  // error: use of deleted function
+make().unwrap();      // ok
+```
+
+Everything under `cpp::result::detail` is an implementation detail and is not part of the public
+API. The public surface is `Result`, the `Ok` / `Err` factories, and the `cpp::result::wrapper`
+types they return.
+
+## Configuration
+
+| Macro | Default | Effect |
+| --- | --- | --- |
+| `CPP_RESULT_NAMESPACE` | `cpp::result` | Relocates the library's namespace |
+| `CPP_RESULT_ERROR(file, line, function, message)` | `std::cerr` + `std::terminate` (hosted), `__builtin_trap()` (freestanding) | Unrecoverable error path, must not return; see [above](#custom-error-handler) |
+| `CPP_RESULT_ASSERT(c)` | `assert` (hosted), trap on failure (freestanding) | Internal assertions |
+
+CMake options (top-level builds only, except `CPP_RESULT_INSTALL`):
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `CPP_RESULT_INSTALL` | on when top-level | Generate install rules |
+| `CPP_RESULT_ENABLE_CLANG_TIDY` | `OFF` | Run clang-tidy over the test targets |
+| `CPP_RESULT_ENABLE_SANITIZERS` | `OFF` | Build tests with ASan + UBSan |
+| `CPP_RESULT_TEST_STANDARDS` | `17;23` | C++ standards each test is built for |
+| `CPP_RESULT_WARNINGS_AS_ERRORS` | `ON` | Treat warnings as errors in the test suite |
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).

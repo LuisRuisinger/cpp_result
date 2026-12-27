@@ -1,161 +1,121 @@
 name: ci
 
+# Builds and tests every supported compiler. release.yml calls this workflow too, so nothing is
+# published that has not passed here.
+
 on:
   push:
-    branches: [ main, master ]
+    branches: [master]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
+permissions:
+  contents: read
+
+# When called, github.workflow is the caller's name, so a release does not cancel a ci run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The header's niche packing depends on two compiler-specific behaviours: reading the inactive
-  # member of a union, and the exact shape of __PRETTY_FUNCTION__ (the enum sentinel search parses
-  # it). Neither is standard C++, and a change in either fails *silently* - detection falls back to
-  # a flag byte, or picks a value it should not have. layout_tests is the tripwire, so it has to run
-  # on both compilers, which is the main reason this matrix exists.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the pre-commit hooks
+        env:
+          SKIP: no-commit-to-branch  # only meant for local commits
+        run: pipx run pre-commit run --all-files --show-diff-on-failure
+
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # tags are needed to compare against the latest release
+      - name: Check version is unchanged or a valid release
+        run: python3 scripts/versioning.py check
+
+  # Release is not only about speed: dangling references tend to go unnoticed at -O0.
   test:
-    name: ${{ matrix.compiler }} · c++${{ matrix.standard }} · ${{ matrix.build_type }} · san=${{ matrix.sanitizers }}
-    runs-on: ubuntu-24.04
+    name: ${{ matrix.name }}, ${{ matrix.build_type }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        compiler: [ gcc, clang ]
-        standard: [ '20', '23' ]
-        sanitizers: [ 'OFF', 'ON' ]
-        # Release matters, not just for speed: a dangling reference returned from map_or was
-        # invisible at -O0 and failed immediately at -O2. Debug-only CI would have shipped it.
-        build_type: [ Debug, Release ]
+        name: [gcc-12, gcc-15, clang-18, clang-22, apple-clang, msvc]
+        build_type: [Debug, Release]
+        include:
+          - {name: gcc-12, os: ubuntu-24.04, cxx: g++-12}
+          - {name: gcc-15, os: ubuntu-26.04, cxx: g++-15}
+          - {name: clang-18, os: ubuntu-24.04, cxx: clang++-18}
+          - {name: clang-22, os: ubuntu-26.04, cxx: clang++-22}
+          - {name: apple-clang, os: macos-latest, cxx: clang++}
+          - {name: msvc, os: windows-latest, cxx: cl}
+    env:
+      CXX: ${{ matrix.cxx }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Select compiler
-        run: |
-          if [ "${{ matrix.compiler }}" = "gcc" ]; then
-            echo "CC=gcc"      >> "$GITHUB_ENV"
-            echo "CXX=g++"     >> "$GITHUB_ENV"
-          else
-            echo "CC=clang"    >> "$GITHUB_ENV"
-            echo "CXX=clang++" >> "$GITHUB_ENV"
-          fi
-
-      - name: Versions
-        run: |
-          cmake --version | head -1
-          $CXX --version | head -1
-
+      - uses: actions/checkout@v7
       - name: Configure
         run: >
           cmake -S . -B build
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
-          -DCMAKE_CXX_STANDARD=${{ matrix.standard }}
-          -DCMAKE_CXX_STANDARD_REQUIRED=ON
-          -DRESULT_ENABLE_SANITIZERS=${{ matrix.sanitizers }}
+          "-DCPP_RESULT_TEST_STANDARDS=17;20;23"
+      - name: Build
+        run: cmake --build build --config ${{ matrix.build_type }} --parallel
+      - name: Test
+        run: ctest --test-dir build -C ${{ matrix.build_type }} --output-on-failure --no-tests=error
 
+  sanitizers:
+    name: sanitizers, ${{ matrix.cxx }}
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++-15, clang++-22]
+    env:
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCPP_RESULT_ENABLE_SANITIZERS=ON
+          "-DCPP_RESULT_TEST_STANDARDS=17;20;23"
       - name: Build
         run: cmake --build build --parallel
-
-      # Includes the rejection suite, which drives the build of each must-not-compile target and
-      # expects it to fail. Those are the tests that catch a safety rule quietly reopening.
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure --no-tests=error
 
-  # Kept separate from the matrix: this asserts the *layout* claims the README makes, so a failure
-  # here means the documented sizes are wrong rather than the behaviour.
-  layout:
-    name: layout claims
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        compiler: [ gcc, clang ]
+  # The two ways the README tells users to consume the library.
+  package:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Build and run layout tests
+      - uses: actions/checkout@v7
+      - name: Install
         run: |
-          if [ "${{ matrix.compiler }}" = "gcc" ]; then CXX=g++; else CXX=clang++; fi
-          "$CXX" -std=c++20 -Iinclude -Wall -Wextra -Wconversion \
-                 tests/layout_tests.cpp -o layout_tests
-          ./layout_tests
-          echo "layout claims hold for ${{ matrix.compiler }}"
+          cmake -S . -B build -DBUILD_TESTING=OFF
+          cmake --install build --prefix "$PWD/prefix"
+      - name: Use the installed package
+        run: |
+          cmake -S tests/package -B build-installed -DCMAKE_PREFIX_PATH="$PWD/prefix"
+          cmake --build build-installed
+          ctest --test-dir build-installed --output-on-failure --no-tests=error
+      - name: Use the sources through FetchContent
+        run: |
+          cmake -S tests/package -B build-fetched -DFETCHCONTENT_SOURCE_DIR_CPP_RESULT="$PWD"
+          cmake --build build-fetched
+          ctest --test-dir build-fetched --output-on-failure --no-tests=error
 
-  # -ffreestanding sets __STDC_HOSTED__ to 0, which swaps in the header's own memcpy,
-  # construct_at, index_sequence, string_view, invoke and swap. Compile-only by design.
-  freestanding:
-    name: freestanding · ${{ matrix.compiler }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        compiler: [ gcc, clang ]
+  # One check for branch protection to require, whatever the matrix looks like.
+  passed:
+    if: always()
+    needs: [lint, version, test, sanitizers, package]
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Compile without a hosted runtime
-        run: |
-          if [ "${{ matrix.compiler }}" = "gcc" ]; then CXX=g++; else CXX=clang++; fi
-          "$CXX" -std=c++20 -Iinclude -ffreestanding -fno-exceptions -fno-rtti \
-                 -Wall -Wextra -Wconversion -c tests/freestanding_tests.cpp -o /dev/null
-          "$CXX" -std=c++20 -Iinclude -fno-exceptions \
-                 -Wall -Wextra -Wconversion -c tests/freestanding_tests.cpp -o /dev/null
-
-  # A custom RESULT_NAMESPACE and RESULT_DISABLE_NICHE are both documented configuration points,
-  # so they get compiled too rather than trusted.
-  configuration:
-    name: configuration macros
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Custom namespace
-        run: |
-          cat > ns.cpp <<'EOF'
-          #define RESULT_NAMESPACE acme
-          #include <result/result.hpp>
-          enum class E { A };
-          static_assert(sizeof(acme::Result<E, void>) == sizeof(E));
-          int main() { return acme::Result<int, E>(acme::Ok(0)).is_ok() ? 0 : 1; }
-          EOF
-          g++ -std=c++20 -Iinclude -Wall -Wextra ns.cpp -o ns && ./ns
-
-      - name: Niche disabled
-        run: |
-          cat > dn.cpp <<'EOF'
-          #define RESULT_DISABLE_NICHE
-          #include <result/result.hpp>
-          enum class E : int { A };
-          static_assert(sizeof(lsr::Result<E, void>) > sizeof(E));
-          int main() { return 0; }
-          EOF
-          g++ -std=c++20 -Iinclude -Wall -Wextra dn.cpp -o dn && ./dn
-
-  # There is deliberately no clang-tidy job. The baseline has never been established, and a
-  # permanently non-blocking job is one nobody reads. `-DRESULT_ENABLE_CLANG_TIDY=ON` still wires
-  # the checks up for a local run against .clang-tidy; bring the job back once its output is clean.
-  # bugprone-use-after-move is the check worth starting from: Result's combinators are
-  # &&-qualified and C++ moves are non-destructive, so a moved-from Result still reports is_ok().
-
-  # Blocking. .clang-format uses AlignFunctionDeclarations, which needs clang-format 20 or newer,
-  # so the job installs 20 rather than using the runner's 18 - the two disagree on this tree, and
-  # 18's answer is not the one .clang-format asks for. The whole tree is clean under 20.
-  format:
-    name: clang-format
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install clang-format 20
-        run: |
-          wget -qO llvm.sh https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh 20
-          sudo apt-get install -y clang-format-20
-
-      - name: Check
-        run: |
-          clang-format-20 --version
-          clang-format-20 --style=file --dry-run --Werror \
-            include/result/result.hpp tests/*.cpp
+      - name: Require every job to have succeeded
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        run: test "$FAILED" = false

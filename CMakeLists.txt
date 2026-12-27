@@ -1,89 +1,98 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.23)
 
-# Keep in step with CPP_RESULT_VERSION_* in include/result/result.hpp. This value is what
-# write_basic_package_version_file bakes into resultConfigVersion.cmake, and COMPATIBILITY
-# SameMajorVersion below means a stale major here rejects every correct find_package(result 2.x).
-project(result
-        VERSION 2.0.1
+# The version lives in the header only; read it from there so the two can't drift.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/include/cpp/result/result.hpp" _cpp_result_header)
+foreach (_part MAJOR MINOR PATCH)
+    string(REGEX MATCH "#[ \t]*define[ \t]+CPP_RESULT_VERSION_${_part}[ \t]+([0-9]+)"
+            _cpp_result_match "${_cpp_result_header}")
+    if (NOT _cpp_result_match)
+        message(FATAL_ERROR
+                "Could not parse CPP_RESULT_VERSION_${_part} from include/cpp/result/result.hpp")
+    endif ()
+    set(_cpp_result_${_part} "${CMAKE_MATCH_1}")
+endforeach ()
+unset(_cpp_result_match)
+unset(_cpp_result_header)
+
+project(cpp_result
+        VERSION ${_cpp_result_MAJOR}.${_cpp_result_MINOR}.${_cpp_result_PATCH}
+        DESCRIPTION "A Rust-inspired Result<T, E> type for C++17 and later"
+        HOMEPAGE_URL "https://github.com/LuisRuisinger/cpp_result"
         LANGUAGES CXX
 )
 
-# ================================================================================================
+# ==================================================================================================
 # Library
-# ================================================================================================
+# ==================================================================================================
 
 add_library(result INTERFACE)
-add_library(lsr::result ALIAS result)
+add_library(cpp::result ALIAS result)
 
-include(GNUInstallDirs)
-
-target_include_directories(result
-        INTERFACE
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+target_sources(result
+        INTERFACE FILE_SET HEADERS
+        BASE_DIRS include
+        FILES include/cpp/result/result.hpp
 )
 
-target_compile_features(result INTERFACE cxx_std_20)
+target_compile_features(result INTERFACE cxx_std_17)
 
-# ================================================================================================
-# Options
-# ================================================================================================
+# ==================================================================================================
+# Development
+# ==================================================================================================
 
-option(RESULT_ENABLE_CLANG_TIDY "Enable clang-tidy" OFF)
-option(RESULT_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+if (PROJECT_IS_TOP_LEVEL)
+    option(CPP_RESULT_ENABLE_CLANG_TIDY "Run clang-tidy over the test targets" OFF)
+    option(CPP_RESULT_ENABLE_SANITIZERS "Build tests with AddressSanitizer and UBSan" OFF)
 
-# ================================================================================================
-# clang-tidy
-# ================================================================================================
+    # For clangd and clang-tidy.
+    set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-if (RESULT_ENABLE_CLANG_TIDY)
-    find_program(CLANG_TIDY_EXE NAMES clang-tidy REQUIRED)
+    include(CTest)
+    if (BUILD_TESTING)
+        add_subdirectory(tests)
+    endif ()
 endif ()
 
-# ================================================================================================
-# Tests
-# ================================================================================================
-
-include(CTest)
-
-if (BUILD_TESTING)
-    add_subdirectory(tests)
-endif ()
-
-# ================================================================================================
+# ==================================================================================================
 # Install / package config
-# ================================================================================================
+# ==================================================================================================
 
-include(CMakePackageConfigHelpers)
+option(CPP_RESULT_INSTALL "Generate install rules for cpp_result" ${PROJECT_IS_TOP_LEVEL})
 
-install(TARGETS result
-        EXPORT result_targets
-)
+if (CPP_RESULT_INSTALL)
+    include(GNUInstallDirs)
+    include(CMakePackageConfigHelpers)
 
-install(DIRECTORY include/
-        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-)
+    # Header-only and therefore architecture independent, so the package config belongs under
+    # share/ rather than a (possibly multiarch-suffixed) lib/ directory.
+    set(_cpp_result_cmake_dir ${CMAKE_INSTALL_DATADIR}/cmake/cpp_result)
 
-install(EXPORT result_targets
-        FILE result_targets.cmake
-        NAMESPACE lsr::
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/result
-)
+    install(TARGETS result EXPORT result_targets FILE_SET HEADERS)
 
-configure_package_config_file(
-        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/resultConfig.cmake.in
-        ${CMAKE_CURRENT_BINARY_DIR}/resultConfig.cmake
-        INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/result
-)
+    install(EXPORT result_targets
+            FILE cpp_resultTargets.cmake
+            NAMESPACE cpp::
+            DESTINATION ${_cpp_result_cmake_dir}
+    )
 
-write_basic_package_version_file(
-        ${CMAKE_CURRENT_BINARY_DIR}/resultConfigVersion.cmake
-        VERSION ${PROJECT_VERSION}
-        COMPATIBILITY SameMajorVersion
-)
+    configure_package_config_file(cmake/cpp_resultConfig.cmake.in
+            ${PROJECT_BINARY_DIR}/cpp_resultConfig.cmake
+            INSTALL_DESTINATION ${_cpp_result_cmake_dir}
+    )
 
-install(FILES
-        ${CMAKE_CURRENT_BINARY_DIR}/resultConfig.cmake
-        ${CMAKE_CURRENT_BINARY_DIR}/resultConfigVersion.cmake
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/result
-)
+    # Pre-1.0 has no cross-minor compatibility guarantee, so require a matching minor version.
+    write_basic_package_version_file(${PROJECT_BINARY_DIR}/cpp_resultConfigVersion.cmake
+            COMPATIBILITY SameMinorVersion
+            ARCH_INDEPENDENT
+    )
+
+    install(FILES
+            ${PROJECT_BINARY_DIR}/cpp_resultConfig.cmake
+            ${PROJECT_BINARY_DIR}/cpp_resultConfigVersion.cmake
+            DESTINATION ${_cpp_result_cmake_dir}
+    )
+
+    install(FILES ${PROJECT_SOURCE_DIR}/LICENSE
+            DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/licenses/cpp_result
+    )
+endif ()

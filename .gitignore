@@ -1,21 +1,35 @@
 # Build trees
 build/
+build-*/
 cmake-build-*/
+out/
 
-# CMake artifacts, if a build is ever configured in-tree
+# CMake
 CMakeCache.txt
 CMakeFiles/
+CMakeUserPresets.json
 cmake_install.cmake
 CTestTestfile.cmake
 Testing/
-compile_commands.json
+install_manifest.txt
 
-# IDE
-.idea/
-.vscode/
+# Tooling / editors
 .cache/
+compile_commands.json
+.idea/
+.vs/
+.vscode/
+*.user
 
-# Editor / OS
-*.swp
-*~
-.DS_Store
+# Artifacts
+*.o
+*.a
+*.so
+*.gcda
+*.gcno
+
+# Python
+__pycache__/
+
+# graphify knowledge graph
+graphify-out/

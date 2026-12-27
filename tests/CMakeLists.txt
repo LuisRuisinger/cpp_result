@@ -1,168 +1,62 @@
-# ================================================================================================
-# Test executables
-# ================================================================================================
+# ==================================================================================================
+# Test suite: one executable per file and standard, registered as result.<name>.cxx<std>.
+# static.cpp passes by compiling; the others also return non-zero on a failed CHECK.
+# ==================================================================================================
 
-set(RESULT_TEST_TARGETS
-        result_layout_tests
-        result_behavior_tests
-)
+set(CPP_RESULT_TEST_STANDARDS 17 23 CACHE STRING "C++ standards to build the test suite for")
+option(CPP_RESULT_WARNINGS_AS_ERRORS "Treat warnings as errors in the test suite" ON)
 
-add_executable(result_layout_tests
-        layout_tests.cpp
-)
+add_library(cpp_result_test_options INTERFACE)
+target_link_libraries(cpp_result_test_options INTERFACE cpp::result)
+target_include_directories(cpp_result_test_options INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 
-add_executable(result_behavior_tests
-        behavior_tests.cpp
-)
-
-foreach (target IN LISTS RESULT_TEST_TARGETS)
-    target_link_libraries(${target}
-            PRIVATE
-            lsr::result
-    )
-
-    if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(${target}
-                PRIVATE
-                -Wall
-                -Wextra
-                -Wconversion
-        )
+if (MSVC)
+    target_compile_options(cpp_result_test_options INTERFACE /W4 /permissive- /Zc:__cplusplus
+            $<$<BOOL:${CPP_RESULT_WARNINGS_AS_ERRORS}>:/WX>)
+else ()
+    target_compile_options(cpp_result_test_options INTERFACE
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wold-style-cast
+            $<$<BOOL:${CPP_RESULT_WARNINGS_AS_ERRORS}>:-Werror>)
+    # False positive at -O2 and above: these versions do not see that map() skips the empty branch.
+    if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+        target_compile_options(cpp_result_test_options INTERFACE -Wno-error=maybe-uninitialized)
     endif ()
-endforeach ()
+endif ()
 
-# ================================================================================================
-# Freestanding and no-exceptions builds
-#
-# Compiled, never linked. -ffreestanding sets __STDC_HOSTED__ to 0, which swaps the header over
-# to its own memcpy / construct_at / index_sequence / string_view; -fno-exceptions removes
-# unwrap_or_throw and the exception types. Both paths are large enough to rot silently, so they
-# are built as part of `all`.
-# ================================================================================================
+if (CPP_RESULT_ENABLE_SANITIZERS)
+    target_compile_options(cpp_result_test_options INTERFACE
+            -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+    target_link_options(cpp_result_test_options INTERFACE -fsanitize=address,undefined)
+endif ()
 
+if (CPP_RESULT_ENABLE_CLANG_TIDY)
+    find_program(CPP_RESULT_CLANG_TIDY_EXE NAMES clang-tidy REQUIRED)
+endif ()
+
+set(_cpp_result_tests static behavior ownership niche failure try)
+# GNU-only: freestanding builds.
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    add_library(result_freestanding_tests OBJECT
-            freestanding_tests.cpp
-    )
-
-    target_link_libraries(result_freestanding_tests
-            PRIVATE
-            lsr::result
-    )
-
-    target_compile_options(result_freestanding_tests
-            PRIVATE
-            -ffreestanding
-            -fno-exceptions
-            -fno-rtti
-            -Wall
-            -Wextra
-            -Wconversion
-    )
-
-    add_library(result_no_exceptions_tests OBJECT
-            freestanding_tests.cpp
-    )
-
-    target_link_libraries(result_no_exceptions_tests
-            PRIVATE
-            lsr::result
-    )
-
-    target_compile_options(result_no_exceptions_tests
-            PRIVATE
-            -fno-exceptions
-            -Wall
-            -Wextra
-            -Wconversion
-    )
+    list(APPEND _cpp_result_tests freestanding)
 endif ()
 
-# ================================================================================================
-# clang-tidy
-# ================================================================================================
+foreach (_name IN LISTS _cpp_result_tests)
+    foreach (_std IN LISTS CPP_RESULT_TEST_STANDARDS)
+        set(_target result_${_name}_cxx${_std})
 
-if (RESULT_ENABLE_CLANG_TIDY)
-    set_target_properties(${RESULT_TEST_TARGETS}
-            PROPERTIES
-            CXX_CLANG_TIDY "${CLANG_TIDY_EXE}"
-    )
-endif ()
-
-# ================================================================================================
-# Sanitizers
-# ================================================================================================
-
-if (RESULT_ENABLE_SANITIZERS)
-    if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        foreach (target IN LISTS RESULT_TEST_TARGETS)
-            target_compile_options(${target}
-                    PRIVATE
-                    -fsanitize=address,undefined
-                    -fno-omit-frame-pointer
-            )
-
-            target_link_options(${target}
-                    PRIVATE
-                    -fsanitize=address,undefined
-            )
-        endforeach ()
-    else ()
-        message(WARNING
-                "RESULT_ENABLE_SANITIZERS is currently supported only with GCC and Clang"
+        add_executable(${_target} ${_name}.cpp)
+        target_link_libraries(${_target} PRIVATE cpp_result_test_options)
+        set_target_properties(${_target} PROPERTIES
+                CXX_STANDARD ${_std}
+                CXX_STANDARD_REQUIRED ON
+                CXX_EXTENSIONS OFF
         )
-    endif ()
-endif ()
+        if (_name STREQUAL "freestanding")
+            target_compile_options(${_target} PRIVATE -ffreestanding)
+        endif ()
+        if (CPP_RESULT_ENABLE_CLANG_TIDY)
+            set_target_properties(${_target} PROPERTIES CXX_CLANG_TIDY "${CPP_RESULT_CLANG_TIDY_EXE}")
+        endif ()
 
-# ================================================================================================
-# CTest registration
-# ================================================================================================
-
-add_test(
-        NAME result.layout
-        COMMAND result_layout_tests
-)
-
-add_test(
-        NAME result.behavior
-        COMMAND result_behavior_tests
-)
-
-# ================================================================================================
-# Rejection tests
-#
-# Each case in reject_tests.cpp must fail to compile. The cases are built as targets excluded
-# from `all`, and ctest drives the build of each one with WILL_FAIL set. A case that starts
-# compiling is a silently reopened hole, which is the failure mode worth catching here.
-# ================================================================================================
-
-set(RESULT_REJECT_CASES 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)
-
-foreach (case IN LISTS RESULT_REJECT_CASES)
-    add_executable(result_reject_${case} EXCLUDE_FROM_ALL
-            reject_tests.cpp
-    )
-
-    target_link_libraries(result_reject_${case}
-            PRIVATE
-            lsr::result
-    )
-
-    target_compile_definitions(result_reject_${case}
-            PRIVATE
-            REJECT_CASE=${case}
-    )
-
-    add_test(
-            NAME result.reject.${case}
-            COMMAND ${CMAKE_COMMAND}
-            --build ${CMAKE_BINARY_DIR}
-            --target result_reject_${case}
-            --config $<CONFIG>
-    )
-
-    set_tests_properties(result.reject.${case}
-            PROPERTIES
-            WILL_FAIL TRUE
-    )
+        add_test(NAME result.${_name}.cxx${_std} COMMAND ${_target})
+    endforeach ()
 endforeach ()
