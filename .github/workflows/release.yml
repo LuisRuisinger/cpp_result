@@ -1,7 +1,7 @@
 name: release
 
-# Tags and publishes a release whenever master carries a header version that has no tag yet.
-# Ordinary merges leave the version alone and do nothing here.
+# Tags and publishes a release whenever master carries a header version that has no tag yet, once
+# ci.yml has passed on it. Ordinary merges leave the version alone and do nothing here.
 
 on:
   push:
@@ -10,21 +10,24 @@ on:
   workflow_dispatch:  # retry a failed release by hand
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  release:
+  version:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
-      - name: Read version
+      - name: Look for an untagged version
         id: version
         run: |
           version="$(python3 scripts/versioning.py version)"
@@ -36,15 +39,22 @@ jobs:
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Validate release
-        if: steps.version.outputs.release == 'true'
-        run: python3 scripts/versioning.py check
+  ci:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    uses: ./.github/workflows/ci.yml
 
+  publish:
+    needs: [version, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
       - name: Create tag and GitHub release
-        if: steps.version.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           python3 scripts/versioning.py notes "${VERSION}" > "${RUNNER_TEMP}/notes.md"
           gh release create "v${VERSION}" \

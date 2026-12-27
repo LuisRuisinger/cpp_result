@@ -17,6 +17,10 @@ else ()
     target_compile_options(cpp_result_test_options INTERFACE
             -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wold-style-cast
             $<$<BOOL:${CPP_RESULT_WARNINGS_AS_ERRORS}>:-Werror>)
+    # False positive at -O2 and above: these versions do not see that map() skips the empty branch.
+    if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+        target_compile_options(cpp_result_test_options INTERFACE -Wno-error=maybe-uninitialized)
+    endif ()
 endif ()
 
 if (CPP_RESULT_ENABLE_SANITIZERS)

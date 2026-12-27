@@ -1,0 +1,121 @@
+name: ci
+
+# Builds and tests every supported compiler. release.yml calls this workflow too, so nothing is
+# published that has not passed here.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# When called, github.workflow is the caller's name, so a release does not cancel a ci run.
+concurrency:
+  group: ${{ github.workflow }}-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the pre-commit hooks
+        env:
+          SKIP: no-commit-to-branch  # only meant for local commits
+        run: pipx run pre-commit run --all-files --show-diff-on-failure
+
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # tags are needed to compare against the latest release
+      - name: Check version is unchanged or a valid release
+        run: python3 scripts/versioning.py check
+
+  # Release is not only about speed: dangling references tend to go unnoticed at -O0.
+  test:
+    name: ${{ matrix.name }}, ${{ matrix.build_type }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [gcc-12, gcc-15, clang-18, clang-22, apple-clang, msvc]
+        build_type: [Debug, Release]
+        include:
+          - {name: gcc-12, os: ubuntu-24.04, cxx: g++-12}
+          - {name: gcc-15, os: ubuntu-26.04, cxx: g++-15}
+          - {name: clang-18, os: ubuntu-24.04, cxx: clang++-18}
+          - {name: clang-22, os: ubuntu-26.04, cxx: clang++-22}
+          - {name: apple-clang, os: macos-latest, cxx: clang++}
+          - {name: msvc, os: windows-latest, cxx: cl}
+    env:
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          "-DCPP_RESULT_TEST_STANDARDS=17;20;23"
+      - name: Build
+        run: cmake --build build --config ${{ matrix.build_type }} --parallel
+      - name: Test
+        run: ctest --test-dir build -C ${{ matrix.build_type }} --output-on-failure --no-tests=error
+
+  sanitizers:
+    name: sanitizers, ${{ matrix.cxx }}
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++-15, clang++-22]
+    env:
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCPP_RESULT_ENABLE_SANITIZERS=ON
+          "-DCPP_RESULT_TEST_STANDARDS=17;20;23"
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+
+  # The two ways the README tells users to consume the library.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install
+        run: |
+          cmake -S . -B build -DBUILD_TESTING=OFF
+          cmake --install build --prefix "$PWD/prefix"
+      - name: Use the installed package
+        run: |
+          cmake -S tests/package -B build-installed -DCMAKE_PREFIX_PATH="$PWD/prefix"
+          cmake --build build-installed
+          ctest --test-dir build-installed --output-on-failure --no-tests=error
+      - name: Use the sources through FetchContent
+        run: |
+          cmake -S tests/package -B build-fetched -DFETCHCONTENT_SOURCE_DIR_CPP_RESULT="$PWD"
+          cmake --build build-fetched
+          ctest --test-dir build-fetched --output-on-failure --no-tests=error
+
+  # One check for branch protection to require, whatever the matrix looks like.
+  passed:
+    if: always()
+    needs: [lint, version, test, sanitizers, package]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        run: test "$FAILED" = false
