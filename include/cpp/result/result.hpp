@@ -143,7 +143,7 @@
  * in step. Bump them in a release PR only.
  */
 #define CPP_RESULT_VERSION_MAJOR 0
-#define CPP_RESULT_VERSION_MINOR 1
+#define CPP_RESULT_VERSION_MINOR 2
 #define CPP_RESULT_VERSION_PATCH 0
 
 /**
@@ -153,7 +153,7 @@
 #define CPP_RESULT_DETAIL_STRINGIFY(x)      CPP_RESULT_DETAIL_STRINGIFY_IMPL(x)
 
 /**
- * @brief The version as a string literal, such as "0.1.0".
+ * @brief The version as a string literal, such as "0.2.0".
  */
 #define CPP_RESULT_VERSION_STRING                                                              \
     CPP_RESULT_DETAIL_STRINGIFY(CPP_RESULT_VERSION_MAJOR)                                      \

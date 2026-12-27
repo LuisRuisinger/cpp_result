@@ -28,7 +28,7 @@ include(FetchContent)
 FetchContent_Declare(
         cpp_result
         GIT_REPOSITORY https://github.com/LuisRuisinger/cpp_result.git
-        GIT_TAG v0.1.0
+        GIT_TAG v0.2.0
 )
 
 FetchContent_MakeAvailable(cpp_result)
@@ -39,7 +39,7 @@ target_link_libraries(your_target PRIVATE cpp::result)
 ### Installed package
 
 ```cmake
-find_package(cpp_result 0.1.0 REQUIRED)
+find_package(cpp_result 0.2.0 REQUIRED)
 
 target_link_libraries(your_target PRIVATE cpp::result)
 ```

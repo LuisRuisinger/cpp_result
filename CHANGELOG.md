@@ -10,9 +10,17 @@ it to `master` tags and publishes the release.
 
 ## [Unreleased]
 
-- Breaking: `CPP_RESULT_ERROR` is always called as
+## [0.2.0] - 2026-12-27
+
+- Breaking: the header is now `<cpp/result/result.hpp>` instead of `<result/result.hpp>`, the
+  namespace is `cpp::result` instead of `lsr::result`, and the CMake target is `cpp::result` instead
+  of `lsr::result`, in the package `cpp_result` instead of `result`.
+- Breaking: CMake 3.23 or newer is required, up from 3.16.
+- Breaking: `map_or` and `map_or_else` take the fallback first and the callback second, like Rust:
+  `map_or(fallback, fn)` instead of `map_or(fn, fallback)`.
+- Breaking: `RESULT_ERROR` is now `CPP_RESULT_ERROR`, always called as
   `CPP_RESULT_ERROR(file, line, function, message)`, so a custom handler needs a single
-  four-parameter definition. The one- and three-argument forms are gone.
+  four-parameter definition.
 - Failed `unwrap` and `expect` calls now report the line of the call.
 - Fixed: `unwrap("message")` compiled and reported the message as the file name. It is rejected now;
   use `expect("message")`.
